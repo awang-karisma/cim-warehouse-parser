@@ -1,6 +1,6 @@
 import { useI18n } from '~/i18n';
 import { useAuth } from '~/auth';
-import { canAccessRoute, ROUTES, customerDetailPath, shippingLabelsAddPath, shippingLabelsCustomersPath } from '~/routes';
+import { customerDetailPath, shippingLabelsAddPath, shippingLabelsCustomersPath } from '~/routes';
 import {
   type Component,
   createSignal,
@@ -378,7 +378,7 @@ export const Customers: Component = () => {
       return;
     }
 
-    const isAliasChange = alias.toLowerCase() !== canonical.toLowerCase();
+    const isAliasChange = alias !== canonical;
     const shouldUpdateLocation = !coord.empty || initialHasLocation();
     if (!isAliasChange && !shouldUpdateLocation) {
       setErrorMessage(t('customers.aliasEqualOrLocationRequired'));
@@ -869,18 +869,17 @@ export const Customers: Component = () => {
                               <IconPrinter class="size-3.5" />
                             </Button>
                           </Show>
-                          <Show when={canAccessRoute(auth, ROUTES.orders)}>
                           <Button
                             as={A}
-                            href={`/orders?customer=${encodeURIComponent(cust.name)}`}
+                            href={customerDetailPath(cust.name)}
                             variant="ghost"
                             size="sm"
                             class="flex-1 gap-1 text-xs h-8 text-primary"
+                            title={t('customers.viewDetail')}
                           >
-                            <span>{t('common.orders')}</span>
+                            <span>{t('customers.detail')}</span>
                             <IconArrowRight class="size-3.5" />
                           </Button>
-                          </Show>
                         </CardFooter>
                       </div>
                     </Card>

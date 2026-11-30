@@ -379,6 +379,7 @@ export const dict = {
     colOrders: "Orders",
     colLastOrder: "Last Order",
     viewDetail: "View customer details",
+    detail: "View Detail",
     printLabel: "Print shipping label",
   },
   customerDetail: {

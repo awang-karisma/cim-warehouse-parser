@@ -377,6 +377,7 @@ export const dict: RawDictionary = {
     colOrders: "Pesanan",
     colLastOrder: "Pesanan Terakhir",
     viewDetail: "Lihat detail pelanggan",
+    detail: "Lihat Detail",
     printLabel: "Cetak label pengiriman",
   },
   customerDetail: {
