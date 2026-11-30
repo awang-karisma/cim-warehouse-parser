@@ -111,6 +111,7 @@ Automated order ingestion, normalization, and visualization system.
   - **Interactive NTB Coverage & Client Map (`/areas`)**:
     - Read-only MapLibre GL JS map rendering official NTB Kabupaten/Kota administrative boundaries and plotted client coordinate dots (with automatic circular spider-offset for co-located facility units) over a first-party disk-cached basemap proxy (`Theme` CARTO Dark/Light, `Street` OSM, and `Satellite` Esri).
     - Hovering a region displays area order/customer/item totals and status breakdown; hovering a client dot takes priority and reveals client fulfillment metrics and optional click-through to filtered orders.
+    - The selected area's Top Customers appear directly below the map, before Regional Coverage. On mobile, a link below the map jumps to those results when customer access is available.
     - Manual coordinate entry (smart `"lat, lng"` paste or interactive pin-dropper) inside `/customers` and `/customer-aliases` persisted in SQLite (`customer_locations`) across spreadsheet syncs and database clears, with optional `locations` backup in alias JSON export/import.
     - Configurable disk tile cache (`MAP_TILE_CACHE_DIR`, `MAP_TILE_CACHE_TTL`, `MAP_TILE_CACHE_MAX_SIZE_MB`) with oldest-first eviction, offline stale fallback, and non-destructive soft invalidation from `/settings`.
   - Smooth page transitions, staggered card entrances, and standardized table shimmer skeletons.

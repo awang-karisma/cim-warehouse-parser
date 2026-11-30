@@ -516,6 +516,7 @@ export const dict = {
     subtitle: "{{count}} active administrative delivery areas",
     topCustomers: "Top Customers in {{area}}",
     topCustomersDesc: "Major recipient accounts in this zone",
+    viewTopCustomers: "View top customers in {{area}}",
     areaName: "Area Name",
     customers: "Customers",
     totalOrders: "Total Orders",

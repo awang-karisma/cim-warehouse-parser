@@ -514,6 +514,7 @@ export const dict: RawDictionary = {
     subtitle: "{{count}} area administratif pengiriman aktif",
     topCustomers: "Pelanggan Utama di {{area}}",
     topCustomersDesc: "Akun penerima utama di zona ini",
+    viewTopCustomers: "Lihat pelanggan utama di {{area}}",
     areaName: "Nama Area",
     customers: "Pelanggan",
     totalOrders: "Total Pesanan",

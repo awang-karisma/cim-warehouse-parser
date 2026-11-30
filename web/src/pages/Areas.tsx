@@ -3,7 +3,7 @@ import { type Component, createSignal, createResource, Show, For, createMemo } f
 import { useI18n } from '~/i18n';
 import { useAuth } from '~/auth';
 import { A, useNavigate } from '@solidjs/router';
-import { IconMapPin, IconArrowRight } from '@tabler/icons-solidjs';
+import { IconMapPin, IconArrowDown, IconArrowRight } from '@tabler/icons-solidjs';
 import { getAreas, getCustomers } from '../api';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '~/components/ui/card';
 import {
@@ -103,83 +103,17 @@ export const Areas: Component = () => {
         }}
       />
 
-      {/* Regional Breakdown Table Card */}
-      <Card>
-        <CardHeader class="flex flex-row items-center justify-between space-y-0">
-          <div>
-            <CardTitle class="text-base font-semibold">{t('areas.title')}</CardTitle>
-            <CardDescription>
-              {t('areas.subtitle', { count: areasData()?.areas?.length || 0 })}
-            </CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <DataTable>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('areas.areaName')}</TableHead>
-                  <TableHead class="text-right">{t('areas.customers')}</TableHead>
-                  <TableHead class="text-right">{t('areas.totalOrders')}</TableHead>
-                  <TableHead class="text-right">{t('areas.totalItems')}</TableHead>
-                  <TableHead class="min-w-[160px]">{t('areas.statusBreakdown')}</TableHead>
-                  <TableHead class="text-right">{t('areas.action')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                <Show
-                  when={!areasData.loading}
-                  fallback={<TableSkeleton columns={6} rows={3} />}
-                >
-                  <For each={areasData()?.areas}>
-                    {(area) => {
-                      const isSelected = () => currentArea() === area.name;
-                      return (
-                        <TableRow
-                          class={isSelected() ? 'bg-muted/50 font-medium' : 'hover:bg-muted/20'}
-                        >
-                          <TableCell>
-                            <Show when={auth.can('customer:read')} fallback={<span class="font-semibold">{area.name}</span>}>
-                            <button
-                              type="button"
-                              class="text-left font-semibold text-primary hover:underline cursor-pointer"
-                              onClick={() => setSelectedArea(area.name)}
-                            >
-                              {area.name}
-                            </button>
-                            </Show>
-                          </TableCell>
-                          <TableCell class="text-right">{area.unique_customers}</TableCell>
-                          <TableCell class="text-right">{area.total_orders}</TableCell>
-                          <TableCell class="text-right">{area.total_items.toLocaleString()}</TableCell>
-                          <TableCell>
-                            <MiniStatusBreakdown counts={area.status_counts} />
-                          </TableCell>
-                          <TableCell class="text-right">
-                            <Show when={canAccessRoute(auth, ROUTES.orders)}>
-                            <Button
-                              as={A}
-                              href={`${ROUTES.orders}?area=${encodeURIComponent(area.name)}`}
-                              variant="ghost"
-                              size="sm"
-                              class="text-xs"
-                            >
-                              {t('nav.orders')}
-                            </Button>
-                            </Show>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    }}
-                  </For>
-                </Show>
-              </TableBody>
-          </DataTable>
-        </CardContent>
-      </Card>
-
       {/* Selected Area Customers Sub-table */}
       <Show when={auth.can('customer:read') && currentArea()}>
-        <Card>
+        <a
+          href="#area-top-customers"
+          rel="external"
+          class="-mt-4 inline-flex min-h-11 items-center gap-2 self-start rounded-sm text-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 lg:hidden"
+        >
+          <span>{t('areas.viewTopCustomers', { area: currentArea() })}</span>
+          <IconArrowDown class="size-4 shrink-0" aria-hidden="true" />
+        </a>
+        <Card id="area-top-customers" tabIndex={-1} class="scroll-mt-16">
           <CardHeader class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 space-y-0">
             <div>
               <CardTitle class="text-base font-semibold">
@@ -258,6 +192,80 @@ export const Areas: Component = () => {
           </CardContent>
         </Card>
       </Show>
+
+      {/* Regional Breakdown Table Card */}
+      <Card>
+        <CardHeader class="flex flex-row items-center justify-between space-y-0">
+          <div>
+            <CardTitle class="text-base font-semibold">{t('areas.title')}</CardTitle>
+            <CardDescription>
+              {t('areas.subtitle', { count: areasData()?.areas?.length || 0 })}
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <DataTable>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('areas.areaName')}</TableHead>
+                  <TableHead class="text-right">{t('areas.customers')}</TableHead>
+                  <TableHead class="text-right">{t('areas.totalOrders')}</TableHead>
+                  <TableHead class="text-right">{t('areas.totalItems')}</TableHead>
+                  <TableHead class="min-w-[160px]">{t('areas.statusBreakdown')}</TableHead>
+                  <TableHead class="text-right">{t('areas.action')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <Show
+                  when={!areasData.loading}
+                  fallback={<TableSkeleton columns={6} rows={3} />}
+                >
+                  <For each={areasData()?.areas}>
+                    {(area) => {
+                      const isSelected = () => currentArea() === area.name;
+                      return (
+                        <TableRow
+                          class={isSelected() ? 'bg-muted/50 font-medium' : 'hover:bg-muted/20'}
+                        >
+                          <TableCell>
+                            <Show when={auth.can('customer:read')} fallback={<span class="font-semibold">{area.name}</span>}>
+                            <button
+                              type="button"
+                              class="text-left font-semibold text-primary hover:underline cursor-pointer"
+                              onClick={() => setSelectedArea(area.name)}
+                            >
+                              {area.name}
+                            </button>
+                            </Show>
+                          </TableCell>
+                          <TableCell class="text-right">{area.unique_customers}</TableCell>
+                          <TableCell class="text-right">{area.total_orders}</TableCell>
+                          <TableCell class="text-right">{area.total_items.toLocaleString()}</TableCell>
+                          <TableCell>
+                            <MiniStatusBreakdown counts={area.status_counts} />
+                          </TableCell>
+                          <TableCell class="text-right">
+                            <Show when={canAccessRoute(auth, ROUTES.orders)}>
+                            <Button
+                              as={A}
+                              href={`${ROUTES.orders}?area=${encodeURIComponent(area.name)}`}
+                              variant="ghost"
+                              size="sm"
+                              class="text-xs"
+                            >
+                              {t('nav.orders')}
+                            </Button>
+                            </Show>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    }}
+                  </For>
+                </Show>
+              </TableBody>
+          </DataTable>
+        </CardContent>
+      </Card>
     </div>
   );
 };
