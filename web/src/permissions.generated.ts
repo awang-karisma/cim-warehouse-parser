@@ -50,6 +50,7 @@ export type Permission =
   | "role:delete"
   | "role:read"
   | "role:update"
+  | "shipping:print"
   | "sync:read"
   | "sync:trigger"
   | "system:read"
