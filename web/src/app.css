@@ -407,7 +407,7 @@ input[type="number"] {
     display: none !important;
   }
 
-  body, html, #root, main, .group\/sidebar-wrapper, .page-transition, .barcode-print-root, .barcode-print-card {
+  body, html, #root, main, .group\/sidebar-wrapper, .page-transition, .barcode-print-root, .barcode-print-card, .shipping-print-root {
     display: block !important;
     background: transparent !important;
     color: #000000 !important;
@@ -444,10 +444,10 @@ input[type="number"] {
   }
 
   .print-sheet {
+    border: none !important;
     box-shadow: none !important;
     margin: 0 !important;
     overflow: hidden !important;
-    page-break-after: always !important;
     break-after: page !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;

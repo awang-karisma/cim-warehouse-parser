@@ -786,6 +786,35 @@ func (s *Server) handleListCustomers(ctx context.Context, input *ListCustomersIn
 	}, nil
 }
 
+type GetCustomerByNameInput struct {
+	Name string `path:"name" doc:"Customer name (URL-encoded)"`
+}
+
+type CustomerDetailOutput struct {
+	Body storage.CustomerSummary
+}
+
+func (s *Server) handleGetCustomerByName(ctx context.Context, input *GetCustomerByNameInput) (*CustomerDetailOutput, error) {
+	if s.store == nil {
+		return nil, huma.Error503ServiceUnavailable("storage service not available")
+	}
+	name := strings.TrimSpace(input.Name)
+	if unescaped, err := url.PathUnescape(name); err == nil && unescaped != "" {
+		name = strings.TrimSpace(unescaped)
+	}
+	if name == "" {
+		return nil, huma.Error400BadRequest("customer name cannot be empty")
+	}
+	cs, err := s.store.GetCustomerByName(ctx, name)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, huma.Error404NotFound("customer not found")
+		}
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	return &CustomerDetailOutput{Body: *cs}, nil
+}
+
 func (s *Server) handleListAreas(ctx context.Context, input *struct{}) (*AreasOutput, error) {
 	if s.store == nil {
 		return nil, huma.Error503ServiceUnavailable("storage service not available")
@@ -1252,12 +1281,15 @@ func (s *Server) handleDeleteCustomerAlias(ctx context.Context, input *DeleteCus
 	}, nil
 }
 
-// SetCustomerLocationInput defines the request body for setting or clearing customer coordinates.
+// SetCustomerLocationInput defines the request body for setting or clearing customer coordinates and contact details.
 type SetCustomerLocationInput struct {
 	Body struct {
-		Customer  string   `json:"customer" doc:"Customer name (canonical or active order customer)" example:"RSUD Provinsi NTB"`
-		Latitude  *float64 `json:"latitude,omitempty" doc:"WGS84 latitude (-90 to 90); omit or null with longitude to clear"`
-		Longitude *float64 `json:"longitude,omitempty" doc:"WGS84 longitude (-180 to 180); omit or null with latitude to clear"`
+		Customer       string   `json:"customer" doc:"Customer name (canonical or active order customer)" example:"RSUD Provinsi NTB"`
+		Latitude       *float64 `json:"latitude,omitempty" doc:"WGS84 latitude (-90 to 90); omit or null with longitude to clear"`
+		Longitude      *float64 `json:"longitude,omitempty" doc:"WGS84 longitude (-180 to 180); omit or null with latitude to clear"`
+		Address        *string  `json:"address,omitempty" doc:"Customer delivery street address"`
+		RecipientName  *string  `json:"recipient_name,omitempty" doc:"Recipient contact name"`
+		RecipientPhone *string  `json:"recipient_phone,omitempty" doc:"Recipient contact phone"`
 	}
 }
 
@@ -1265,15 +1297,101 @@ func (s *Server) handleSetCustomerLocation(ctx context.Context, input *SetCustom
 	if s.store == nil {
 		return nil, huma.Error503ServiceUnavailable("storage service not available")
 	}
-	if err := s.store.SetCustomerLocation(ctx, input.Body.Customer, input.Body.Latitude, input.Body.Longitude); err != nil {
-		if errors.Is(err, storage.ErrValidation) {
-			return nil, huma.Error400BadRequest(err.Error())
+	if input.Body.Address == nil && input.Body.RecipientName == nil && input.Body.RecipientPhone == nil {
+		if err := s.store.SetCustomerLocation(ctx, input.Body.Customer, input.Body.Latitude, input.Body.Longitude); err != nil {
+			if errors.Is(err, storage.ErrValidation) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, huma.Error500InternalServerError("failed to set customer location", err)
 		}
-		return nil, huma.Error500InternalServerError("failed to set customer location", err)
+	} else {
+		existing, err := s.store.GetCustomerLocationRow(ctx, input.Body.Customer)
+		if err != nil {
+			if errors.Is(err, storage.ErrValidation) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, huma.Error500InternalServerError("failed to load customer details", err)
+		}
+		var addr, recName, recPhone string
+		if existing != nil {
+			addr = existing.Address
+			recName = existing.RecipientName
+			recPhone = existing.RecipientPhone
+		}
+		if input.Body.Address != nil {
+			addr = *input.Body.Address
+		}
+		if input.Body.RecipientName != nil {
+			recName = *input.Body.RecipientName
+		}
+		if input.Body.RecipientPhone != nil {
+			recPhone = *input.Body.RecipientPhone
+		}
+		if err := s.store.SetCustomerDetails(ctx, input.Body.Customer, input.Body.Latitude, input.Body.Longitude, addr, recName, recPhone); err != nil {
+			if errors.Is(err, storage.ErrValidation) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, huma.Error500InternalServerError("failed to set customer details", err)
+		}
 	}
 	return &StatusOKOutput{
 		Body: StatusOKResponse{Status: string(ResultOK)},
 	}, nil
+}
+
+type SenderInfoOutput struct {
+	Body model.SenderInfo
+}
+
+type SetSenderInfoInput struct {
+	Body model.SenderInfo
+}
+
+var senderSettingKeys = []string{
+	model.SettingSenderCompanyName,
+	model.SettingSenderAddress,
+	model.SettingSenderName,
+	model.SettingSenderPhone,
+}
+
+func (s *Server) handleGetSenderInfo(ctx context.Context, input *struct{}) (*SenderInfoOutput, error) {
+	if s.store == nil {
+		return nil, huma.Error503ServiceUnavailable("storage service not available")
+	}
+	vals, err := s.store.GetAppSettings(ctx, senderSettingKeys)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to load sender info", err)
+	}
+	return &SenderInfoOutput{
+		Body: model.SenderInfo{
+			CompanyName: vals[model.SettingSenderCompanyName],
+			Address:     vals[model.SettingSenderAddress],
+			Name:        vals[model.SettingSenderName],
+			Phone:       vals[model.SettingSenderPhone],
+		},
+	}, nil
+}
+
+func (s *Server) handleSetSenderInfo(ctx context.Context, input *SetSenderInfoInput) (*SenderInfoOutput, error) {
+	if s.store == nil {
+		return nil, huma.Error503ServiceUnavailable("storage service not available")
+	}
+	info := model.SenderInfo{
+		CompanyName: strings.TrimSpace(input.Body.CompanyName),
+		Address:     strings.TrimSpace(input.Body.Address),
+		Name:        strings.TrimSpace(input.Body.Name),
+		Phone:       strings.TrimSpace(input.Body.Phone),
+	}
+	err := s.store.SetAppSettings(ctx, map[string]string{
+		model.SettingSenderCompanyName: info.CompanyName,
+		model.SettingSenderAddress:     info.Address,
+		model.SettingSenderName:        info.Name,
+		model.SettingSenderPhone:       info.Phone,
+	})
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to save sender info", err)
+	}
+	return &SenderInfoOutput{Body: info}, nil
 }
 
 // WorkdayPoliciesResponse defines the payload for workday policies.

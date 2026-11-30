@@ -16,6 +16,8 @@ import {
   IconCheck,
   IconAlertCircle,
   IconMap,
+  IconPackageExport,
+  IconLoader2,
 } from '@tabler/icons-solidjs';
 import { useColorMode } from '@kobalte/core';
 import { useAuth } from '~/auth';
@@ -28,6 +30,8 @@ import {
   invalidateMapTileCache,
   getWorkdayPolicies,
   setWorkdayPolicy,
+  getSenderInfo,
+  setSenderInfo,
 } from '../api';
 import { bumpMapTileCacheBust } from '~/components/mapStyles';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '~/components/ui/card';
@@ -48,6 +52,8 @@ import {
 import { Button } from '~/components/ui/button';
 import { Separator } from '~/components/ui/separator';
 import { Skeleton } from '~/components/ui/skeleton';
+import { TextField, TextFieldInput, TextFieldLabel, TextFieldTextArea } from '~/components/ui/text-field';
+import { Alert, AlertTitle, AlertDescription } from '~/components/ui/alert';
 import { Badge } from '../components/Badge';
 import { Badge as UiBadge } from '~/components/ui/badge';
 import { TableSkeleton } from '~/components/TableSkeleton';
@@ -65,6 +71,52 @@ export const Settings: Component = () => {
   const [clearDbMsg, setClearDbMsg] = createSignal<string | null>(null);
   const [clearDbError, setClearDbError] = createSignal<string | null>(null);
 
+
+  // Sender / Company info for shipping labels
+  const [senderData, { refetch: refetchSender }] = createResource(() => auth.can('system:read'), getSenderInfo);
+  const [senderCompanyName, setSenderCompanyName] = createSignal('');
+  const [senderAddress, setSenderAddress] = createSignal('');
+  const [senderName, setSenderName] = createSignal('');
+  const [senderPhone, setSenderPhone] = createSignal('');
+  const [savingSender, setSavingSender] = createSignal(false);
+  const [senderSavedMsg, setSenderSavedMsg] = createSignal<string | null>(null);
+  const [senderError, setSenderError] = createSignal<string | null>(null);
+  let senderHydrated = false;
+  createEffect(() => {
+    const s = senderData();
+    if (s && !senderHydrated) {
+      senderHydrated = true;
+      setSenderCompanyName(s.company_name || '');
+      setSenderAddress(s.address || '');
+      setSenderName(s.name || '');
+      setSenderPhone(s.phone || '');
+    }
+  });
+  const handleSaveSenderInfo = async (e: Event) => {
+    e.preventDefault();
+    if (!auth.can('system:read') || savingSender()) return;
+    setSavingSender(true);
+    setSenderSavedMsg(null);
+    setSenderError(null);
+    try {
+      const saved = await setSenderInfo({
+        company_name: senderCompanyName().trim(),
+        address: senderAddress().trim(),
+        name: senderName().trim(),
+        phone: senderPhone().trim(),
+      });
+      setSenderCompanyName(saved.company_name);
+      setSenderAddress(saved.address);
+      setSenderName(saved.name);
+      setSenderPhone(saved.phone);
+      void refetchSender();
+      setSenderSavedMsg(t('settings.senderInfo.savedSuccess'));
+    } catch (err: unknown) {
+      setSenderError(err instanceof Error ? err.message : t('settings.senderInfo.saveError'));
+    } finally {
+      setSavingSender(false);
+    }
+  };
 
   const [policiesData, { refetch: refetchPolicies }] = createResource(() => auth.can('workday:read'), getWorkdayPolicies);
 	const ALL_WEEKDAYS: string[] = [WEEKDAY_NAME.MONDAY, WEEKDAY_NAME.TUESDAY, WEEKDAY_NAME.WEDNESDAY, WEEKDAY_NAME.THURSDAY, WEEKDAY_NAME.FRIDAY, WEEKDAY_NAME.SATURDAY, WEEKDAY_NAME.SUNDAY];
@@ -397,6 +449,80 @@ export const Settings: Component = () => {
           </div>
         </Card>
       </div>
+
+      {/* Sender / Company Information Card */}
+      <Card>
+        <CardHeader class="flex flex-row items-center gap-2 space-y-0 pb-4">
+          <IconPackageExport class="size-5 text-primary" />
+          <div>
+            <CardTitle class="text-base font-semibold">{t('settings.senderInfo.title')}</CardTitle>
+            <CardDescription>{t('settings.senderInfo.desc')}</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Show when={!senderData.loading} fallback={<Skeleton class="h-44 w-full" />}>
+            <form onSubmit={handleSaveSenderInfo} class="space-y-4">
+              <Show when={senderError()}>
+                <Alert variant="destructive">
+                  <IconAlertCircle class="size-4" />
+                  <AlertTitle>{t('common.error')}</AlertTitle>
+                  <AlertDescription>{senderError()}</AlertDescription>
+                </Alert>
+              </Show>
+              <Show when={senderSavedMsg()}>
+                <div class="flex items-center gap-2 rounded-md border border-status-selesai/30 bg-status-selesai/15 px-3 py-2 text-xs font-medium text-status-selesai">
+                  <IconCheck class="size-4 shrink-0" />
+                  <span>{senderSavedMsg()}</span>
+                </div>
+              </Show>
+
+              <TextField value={senderCompanyName()} onChange={setSenderCompanyName} class="w-full" disabled={savingSender()}>
+                <TextFieldLabel class="text-xs font-semibold">{t('settings.senderInfo.companyNameLabel')}</TextFieldLabel>
+                <TextFieldInput
+                  placeholder={t('settings.senderInfo.companyNamePlaceholder')}
+                  class="h-10 w-full"
+                />
+              </TextField>
+
+              <TextField value={senderAddress()} onChange={setSenderAddress} class="w-full" disabled={savingSender()}>
+                <TextFieldLabel class="text-xs font-semibold">{t('settings.senderInfo.addressLabel')}</TextFieldLabel>
+                <TextFieldTextArea
+                  rows={3}
+                  placeholder={t('settings.senderInfo.addressPlaceholder')}
+                  class="w-full"
+                />
+              </TextField>
+
+              <div class="grid gap-4 sm:grid-cols-2">
+                <TextField value={senderName()} onChange={setSenderName} class="w-full" disabled={savingSender()}>
+                  <TextFieldLabel class="text-xs font-semibold">{t('settings.senderInfo.nameLabel')}</TextFieldLabel>
+                  <TextFieldInput
+                    placeholder={t('settings.senderInfo.namePlaceholder')}
+                    class="h-10 w-full"
+                  />
+                </TextField>
+
+                <TextField value={senderPhone()} onChange={setSenderPhone} class="w-full" disabled={savingSender()}>
+                  <TextFieldLabel class="text-xs font-semibold">{t('settings.senderInfo.phoneLabel')}</TextFieldLabel>
+                  <TextFieldInput
+                    placeholder={t('settings.senderInfo.phonePlaceholder')}
+                    class="h-10 w-full"
+                  />
+                </TextField>
+              </div>
+
+              <div class="flex justify-end">
+                <Button type="submit" size="sm" disabled={savingSender()} class="gap-1.5">
+                  <Show when={savingSender()} fallback={t('settings.senderInfo.saveBtn')}>
+                    <IconLoader2 class="size-3.5 animate-spin" />
+                    <span>{t('common.saving')}</span>
+                  </Show>
+                </Button>
+              </div>
+            </form>
+          </Show>
+        </CardContent>
+      </Card>
       </Show>
 
       {/* Lead Time Workdays Policy Card */}

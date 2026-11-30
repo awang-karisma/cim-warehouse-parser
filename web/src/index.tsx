@@ -14,6 +14,7 @@ import { I18nProvider } from './i18n';
 import { Areas } from './pages/Areas';
 import { Barcode } from './pages/Barcode';
 import { CustomerAliases } from './pages/CustomerAliases';
+import { CustomerDetail } from './pages/CustomerDetail';
 import { Customers } from './pages/Customers';
 import { Dashboard } from './pages/Dashboard';
 import { DeliveryFlow } from './pages/DeliveryFlow';
@@ -25,6 +26,7 @@ import { PurchaseOrders } from './pages/PurchaseOrders';
 import { Search } from './pages/Search';
 import { Settings } from './pages/Settings';
 import { RoleManagement } from './pages/RoleManagement';
+import { ShippingLabels } from './pages/ShippingLabels';
 import { SyncManager } from './pages/SyncManager';
 import { Terms } from './pages/Terms';
 import { UserManagement } from './pages/UserManagement';
@@ -108,13 +110,14 @@ if (root) {
                 <Route path={ROUTES.orderDetailPattern} component={guardedPage(ROUTES.orderDetailPattern, OrderDetail)} />
                 <Route path={ROUTES.items} component={guardedPage(ROUTES.items, Items)} />
                 <Route path={ROUTES.customers} component={guardedPage(ROUTES.customers, Customers)} />
+                <Route path={ROUTES.customerDetailPattern} component={guardedPage(ROUTES.customerDetailPattern, CustomerDetail)} />
                 <Route path={ROUTES.customerAliases} component={guardedPage(ROUTES.customerAliases, CustomerAliases)} />
                 <Route path={ROUTES.areas} component={guardedPage(ROUTES.areas, Areas)} />
                 <Route path={ROUTES.deliveryFlow} component={guardedPage(ROUTES.deliveryFlow, DeliveryFlow)} />
                 <Route path={ROUTES.purchaseOrders} component={guardedPage(ROUTES.purchaseOrders, PurchaseOrders)} />
                 <Route path={ROUTES.barcode} component={guardedPage(ROUTES.barcode, Barcode)} />
+                <Route path={ROUTES.shippingLabels} component={guardedPage(ROUTES.shippingLabels, ShippingLabels)} />
                 <Route path={ROUTES.sync} component={guardedPage(ROUTES.sync, SyncManager)} />
-                <Route path={ROUTES.search} component={guardedPage(ROUTES.search, Search)} />
                 <Route path={ROUTES.settings} component={guardedPage(ROUTES.settings, Settings)} />
                 <Route path={ROUTES.users} component={guardedPage(ROUTES.users, UserManagement)} />
                 <Route path={`${ROUTES.roles}/*rest`} component={guardedPage(ROUTES.roles, RoleManagement)} />

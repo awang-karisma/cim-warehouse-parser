@@ -53,7 +53,7 @@ func TestCustomerLocationCRUDAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCustomerLocations failed: %v", err)
 	}
-	if len(locs) != 1 || locs[0].Customer != "RSUD Provinsi NTB" || locs[0].Latitude != -8.5833 || locs[0].Longitude != 116.1167 {
+	if len(locs) != 1 || locs[0].Customer != "RSUD Provinsi NTB" || locs[0].Latitude == nil || *locs[0].Latitude != -8.5833 || locs[0].Longitude == nil || *locs[0].Longitude != 116.1167 {
 		t.Fatalf("unexpected locations: %+v", locs)
 	}
 
@@ -65,7 +65,7 @@ func TestCustomerLocationCRUDAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCustomerLocations failed: %v", err)
 	}
-	if len(locs) != 1 || locs[0].Latitude != -8.6 || locs[0].Longitude != 116.2 {
+	if len(locs) != 1 || locs[0].Latitude == nil || *locs[0].Latitude != -8.6 || locs[0].Longitude == nil || *locs[0].Longitude != 116.2 {
 		t.Fatalf("expected updated single row, got %+v", locs)
 	}
 
@@ -199,7 +199,7 @@ func TestCustomerLocationJoinsMigrationSurvivalAndExportImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCustomerLocations store2 failed: %v", err)
 	}
-	if len(locs2) != 1 || locs2[0].Customer != "RSUD Provinsi NTB" || locs2[0].Latitude != -8.5833 {
+	if len(locs2) != 1 || locs2[0].Customer != "RSUD Provinsi NTB" || locs2[0].Latitude == nil || *locs2[0].Latitude != -8.5833 {
 		t.Fatalf("expected round-tripped location, got %+v", locs2)
 	}
 
@@ -211,5 +211,95 @@ func TestCustomerLocationJoinsMigrationSurvivalAndExportImport(t *testing.T) {
 	locs2, _ = store2.GetCustomerLocations(ctx)
 	if len(locs2) != 1 {
 		t.Fatalf("expected existing locations untouched after failed import, got %+v", locs2)
+	}
+}
+
+func TestCustomerDetailsAndAppSettings(t *testing.T) {
+	store, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("failed to create storage: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	items := []model.NormalizedItem{{
+		RowIndex:    2,
+		OrderID:     "ORD-0001",
+		Tanggal:     now,
+		Customer:    "RSUD Kota Mataram",
+		Area:        "Mataram",
+		NamaBarang:  "Reagen A",
+		Jumlah:      "10",
+		StatusOrder: "PROSES",
+	}}
+	orders := []model.Order{{
+		ID:       "ORD-0001",
+		Tanggal:  now,
+		Customer: "RSUD Kota Mataram",
+		Area:     "Mataram",
+		Items:    []model.OrderItem{{RowIndex: 2, NamaBarang: "Reagen A", Jumlah: "10", StatusOrder: "PROSES"}},
+	}}
+	if err := store.SyncMirror(ctx, items, orders); err != nil {
+		t.Fatalf("SyncMirror failed: %v", err)
+	}
+
+	// Save contact details without coordinates
+	if err := store.SetCustomerDetails(ctx, "RSUD Kota Mataram", nil, nil, "Jl. Bung Karno No. 3", "Budi", "08123456789"); err != nil {
+		t.Fatalf("SetCustomerDetails without coords failed: %v", err)
+	}
+	cs, err := store.GetCustomerByName(ctx, "rsud kota mataram")
+	if err != nil {
+		t.Fatalf("GetCustomerByName failed: %v", err)
+	}
+	if cs.Address == nil || *cs.Address != "Jl. Bung Karno No. 3" || cs.RecipientName == nil || *cs.RecipientName != "Budi" || cs.RecipientPhone == nil || *cs.RecipientPhone != "08123456789" {
+		t.Fatalf("unexpected customer contact details: %+v", cs)
+	}
+	if cs.Latitude != nil || cs.Longitude != nil {
+		t.Fatalf("expected nil coordinates, got %+v", cs)
+	}
+
+	// Adding coordinates preserves contact details
+	if err := store.SetCustomerLocation(ctx, "RSUD Kota Mataram", new(-8.59), new(116.10)); err != nil {
+		t.Fatalf("SetCustomerLocation failed: %v", err)
+	}
+	cs, err = store.GetCustomerByName(ctx, "RSUD Kota Mataram")
+	if err != nil {
+		t.Fatalf("GetCustomerByName failed: %v", err)
+	}
+	if cs.Latitude == nil || *cs.Latitude != -8.59 || cs.Address == nil || *cs.Address != "Jl. Bung Karno No. 3" {
+		t.Fatalf("expected preserved address with coordinates, got %+v", cs)
+	}
+
+	// Missing customer returns ErrNotFound
+	if _, err := store.GetCustomerByName(ctx, "Tidak Ada"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	// AppSettings CRUD & survival across ClearData
+	if err := store.SetAppSetting(ctx, model.SettingSenderCompanyName, "PT Sumber Alkes"); err != nil {
+		t.Fatalf("SetAppSetting failed: %v", err)
+	}
+	if err := store.SetAppSettings(ctx, map[string]string{
+		model.SettingSenderAddress: "Jl. Pejanggik 10",
+		model.SettingSenderName:    "Admin Gudang",
+		model.SettingSenderPhone:   "0370-123456",
+	}); err != nil {
+		t.Fatalf("SetAppSettings failed: %v", err)
+	}
+	if err := store.ClearData(ctx); err != nil {
+		t.Fatalf("ClearData failed: %v", err)
+	}
+	gotSettings, err := store.GetAppSettings(ctx, []string{
+		model.SettingSenderCompanyName,
+		model.SettingSenderAddress,
+		model.SettingSenderName,
+		model.SettingSenderPhone,
+	})
+	if err != nil {
+		t.Fatalf("GetAppSettings failed: %v", err)
+	}
+	if gotSettings[model.SettingSenderCompanyName] != "PT Sumber Alkes" || gotSettings[model.SettingSenderPhone] != "0370-123456" {
+		t.Fatalf("unexpected app settings after ClearData: %+v", gotSettings)
 	}
 }

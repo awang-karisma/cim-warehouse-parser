@@ -12,6 +12,8 @@ import type {
   SyncRecord,
   PaginatedSyncHistory,
   PaginatedCustomers,
+  CustomerSummary,
+  SenderInfo,
   AreaSummary,
   SearchResult,
   ConfigResponse,
@@ -327,6 +329,9 @@ export const getCustomers = (params?: { search?: string; area?: string; limit?: 
   return apiFetch<PaginatedCustomers>(`/api/v1/customers${query ? '?' + query : ''}`);
 };
 
+export const getCustomerByName = (name: string) =>
+  apiFetch<CustomerSummary>(`/api/v1/customers/${encodeURIComponent(name)}`);
+
 export const getAreas = () => apiFetch<{ total: number; areas: AreaSummary[] }>('/api/v1/areas');
 
 export const search = (params: { q: string; type?: string; limit?: number }) => {
@@ -381,11 +386,36 @@ export const deleteCustomerAlias = (alias: string) =>
     method: 'DELETE',
   });
 
-export const setCustomerLocation = (customer: string, latitude: number | null, longitude: number | null) =>
+export const setCustomerLocation = (
+  customer: string,
+  latitude: number | null,
+  longitude: number | null,
+  details?: {
+    address?: string;
+    recipient_name?: string;
+    recipient_phone?: string;
+  }
+) =>
   apiFetch<{ status: string }>('/api/v1/customers/location', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ customer, latitude, longitude }),
+    body: JSON.stringify({
+      customer,
+      latitude,
+      longitude,
+      ...(details?.address !== undefined ? { address: details.address } : {}),
+      ...(details?.recipient_name !== undefined ? { recipient_name: details.recipient_name } : {}),
+      ...(details?.recipient_phone !== undefined ? { recipient_phone: details.recipient_phone } : {}),
+    }),
+  });
+
+export const getSenderInfo = () => apiFetch<SenderInfo>('/api/v1/sender-info');
+
+export const setSenderInfo = (info: SenderInfo) =>
+  apiFetch<SenderInfo>('/api/v1/sender-info', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(info),
   });
 export interface AliasImportResult {
   status: string;

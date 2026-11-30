@@ -46,12 +46,14 @@ export const App: Component<RouteSectionProps> = (props) => {
 		if (path.startsWith(`${ROUTES.orders}/`)) return t('routes.orderDetails');
 		if (path.startsWith(ROUTES.orders)) return t('nav.orders');
 		if (path.startsWith(ROUTES.items)) return t('nav.items');
+		if (path.startsWith(`${ROUTES.customers}/`)) return t('routes.customerDetails');
 		if (path.startsWith(ROUTES.customers)) return t('nav.customerView');
 		if (path.startsWith(ROUTES.customerAliases)) return t('nav.customerAliases');
 		if (path.startsWith(ROUTES.areas)) return t('nav.areaMap');
 		if (path.startsWith(ROUTES.deliveryFlow)) return t('nav.deliveryFlow');
 		if (path.startsWith(ROUTES.purchaseOrders)) return t('nav.purchaseOrders');
 		if (path.startsWith(ROUTES.barcode)) return t('nav.barcodePrinter');
+		if (path.startsWith(ROUTES.shippingLabels)) return t('nav.shippingLabels');
 		if (path.startsWith('/datalogger-records')) return t('nav.dataloggerReadings');
 		if (path.startsWith(ROUTES.datalogger)) return t('nav.datalogger');
 		if (path.startsWith(ROUTES.sync)) return t('nav.syncManager');

@@ -43,6 +43,7 @@ const (
 	PermPresetCreate        Permission = "preset:create"
 	PermPresetUpdate        Permission = "preset:update"
 	PermPresetDelete        Permission = "preset:delete"
+	PermShippingPrint       Permission = "shipping:print"
 	PermAccurateRead        Permission = "accurate:read"
 	PermAccurateCreate      Permission = "accurate:create"
 	PermAccurateUpdate      Permission = "accurate:update"
@@ -105,6 +106,7 @@ var permissionRegistry = map[Permission]struct{}{
 	PermPresetCreate:        {},
 	PermPresetUpdate:        {},
 	PermPresetDelete:        {},
+	PermShippingPrint:       {},
 	PermAccurateRead:        {},
 	PermAccurateCreate:      {},
 	PermAccurateUpdate:      {},

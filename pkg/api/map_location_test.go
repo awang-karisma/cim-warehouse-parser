@@ -233,3 +233,88 @@ func TestMapTileProxyInvalidationAndRBAC(t *testing.T) {
 		t.Fatalf("expected 200 REVALIDATED tile-v2, got %d %s %q", res.StatusCode, res.Header.Get("X-Tile-Cache"), body)
 	}
 }
+
+func TestCustomerDetailAndSenderInfoEndpointsAndRBAC(t *testing.T) {
+	srv, store, _ := setupTestServer(t, fixtureConfig())
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	items := []model.NormalizedItem{{
+		RowIndex:    2,
+		OrderID:     "ORD-0001",
+		Tanggal:     now,
+		Customer:    "RSUD Provinsi NTB",
+		Area:        "Mataram",
+		NamaBarang:  "Reagen",
+		Jumlah:      "5",
+		StatusOrder: "PROSES",
+	}}
+	orders := []model.Order{{
+		ID:       "ORD-0001",
+		Tanggal:  now,
+		Customer: "RSUD Provinsi NTB",
+		Area:     "Mataram",
+		Items:    []model.OrderItem{{RowIndex: 2, NamaBarang: "Reagen", Jumlah: "5", StatusOrder: "PROSES"}},
+	}}
+	if err := store.SyncMirror(t.Context(), items, orders); err != nil {
+		t.Fatal(err)
+	}
+
+	userCookie := fixtureIdentity(t, store, "shipping-user@example.test", 2)
+
+	// Customer detail requires customer:read
+	requestRBAC(t, srv, "GET", "/api/v1/customers/RSUD%20Provinsi%20NTB", "", "", 401)
+	requestRBAC(t, srv, "GET", "/api/v1/customers/RSUD%20Provinsi%20NTB", userCookie, "", 403)
+	// Sender info requires shipping:print or system:read to read, system:read to write
+	requestRBAC(t, srv, "GET", "/api/v1/sender-info", userCookie, "", 403)
+	requestRBAC(t, srv, "PUT", "/api/v1/sender-info", userCookie, `{"company_name":"PT Test"}`, 403)
+
+	// Grant shipping:print -> can read sender info, still cannot write sender info
+	grantDefaultUser(t, store, model.PermShippingPrint, model.PermCustomerRead, model.PermAliasWrite)
+	requestRBAC(t, srv, "GET", "/api/v1/sender-info", userCookie, "", 200)
+	requestRBAC(t, srv, "PUT", "/api/v1/sender-info", userCookie, `{"company_name":"PT Test"}`, 403)
+
+	// Save contact details without coordinates
+	requestRBAC(t, srv, "PUT", "/api/v1/customers/location", userCookie, `{"customer":"RSUD Provinsi NTB","address":"Jl. Prabu Rangkasari","recipient_name":"Dr. Ani","recipient_phone":"081111222"}`, 200)
+
+	// Fetch customer detail -> returns contact details
+	detailBody := requestRBAC(t, srv, "GET", "/api/v1/customers/RSUD%20Provinsi%20NTB", userCookie, "", 200)
+	var detail storage.CustomerSummary
+	if err := json.Unmarshal(detailBody, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Address == nil || *detail.Address != "Jl. Prabu Rangkasari" || detail.RecipientName == nil || *detail.RecipientName != "Dr. Ani" || detail.RecipientPhone == nil || *detail.RecipientPhone != "081111222" {
+		t.Fatalf("unexpected customer detail contact fields: %+v", detail)
+	}
+
+	// Coordinate-only clear preserves contact details
+	requestRBAC(t, srv, "PUT", "/api/v1/customers/location", userCookie, `{"customer":"RSUD Provinsi NTB","latitude":null,"longitude":null}`, 200)
+	detailBody = requestRBAC(t, srv, "GET", "/api/v1/customers/RSUD%20Provinsi%20NTB", userCookie, "", 200)
+	detail = storage.CustomerSummary{}
+	if err := json.Unmarshal(detailBody, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Address == nil || *detail.Address != "Jl. Prabu Rangkasari" {
+		t.Fatalf("expected address preserved after coordinate clear, got %+v", detail)
+	}
+
+	// Missing customer -> 404
+	requestRBAC(t, srv, "GET", "/api/v1/customers/Tidak%20Ada", userCookie, "", 404)
+
+	// Grant system:read -> can update sender info
+	grantDefaultUser(t, store, model.PermShippingPrint, model.PermSystemRead)
+	putBody := requestRBAC(t, srv, "PUT", "/api/v1/sender-info", userCookie, `{"company_name":"PT Alkes NTB","address":"Jl. Pejanggik 99","name":"Budi","phone":"0370-654321"}`, 200)
+	var sender model.SenderInfo
+	if err := json.Unmarshal(putBody, &sender); err != nil {
+		t.Fatal(err)
+	}
+	if sender.CompanyName != "PT Alkes NTB" || sender.Phone != "0370-654321" {
+		t.Fatalf("unexpected sender PUT response: %+v", sender)
+	}
+	getBody := requestRBAC(t, srv, "GET", "/api/v1/sender-info", userCookie, "", 200)
+	sender = model.SenderInfo{}
+	if err := json.Unmarshal(getBody, &sender); err != nil {
+		t.Fatal(err)
+	}
+	if sender.CompanyName != "PT Alkes NTB" || sender.Address != "Jl. Pejanggik 99" || sender.Name != "Budi" || sender.Phone != "0370-654321" {
+		t.Fatalf("unexpected sender GET response: %+v", sender)
+	}
+}

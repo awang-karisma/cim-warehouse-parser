@@ -59,6 +59,11 @@ Automated order ingestion, normalization, and visualization system.
   - Print-isolated CSS: exact configured paper sizing, zero margins, application chrome completely hidden during printing.
 
 
+- **Shipping Labels & Customer Delivery Profiles (`/shipping-labels`, `/customers/:name`)**:
+  - Customer View (`/customers`) includes an area filter, persisted Card/List (`DataTable`) view toggle, bulk checkbox selection for printing, and detail links to `/customers/:name` (address, recipient name/phone, map coordinates, alias group, and order history).
+  - Dedicated `/shipping-labels` workspace (`shipping:print`) builds a print queue from customer search, `/customers`, `/customers/:name`, or saved runs in `/delivery-flow`, supports per-customer sticker quantities with `1/N` package numbering when quantity > 1, configurable millimeter sticker dimensions, and zero-margin `@media print` output in fixed `PENGIRIM` / `PENERIMA` format.
+  - Global company sender identity (`PENGIRIM`) is persisted in SQLite (`app_settings`) and configured in `/settings` (`system:read`).
+
 - **Delivery Flow Workspace & Warehouse Picking (`/delivery-flow`)**:
   - **Two-Stage Dispatch Planning & Warehouse Picking Workflow**:
     1. *Stage 1 — Stock Readiness & Zero-Layout-Shift Item Selection (`?tab=plan`)*: Filters unfinished candidates and items by stock readiness. Both Stock Readiness and Show Client Holds start unchecked; blank/`-` stock statuses with positive remaining quantity remain visible and manually selectable until warehouse-only filtering is enabled. `+ Select Ready` still selects only `STOK GUDANG`. A fixed 5-column table (`Pick`, `Item Name`, `Stock Status`, `Order Status`, `Remote Rem.`) avoids layout shifts.
@@ -102,7 +107,7 @@ Automated order ingestion, normalization, and visualization system.
     - Instant language switching via the header dropdown toggle (`LanguageToggle`) and dedicated Settings card.
     - Per-user locale preference persistence in `localStorage` (`warehouse-ui-locale:<email>`) and embedded SQLite database (`users.locale` via `PUT /api/v1/user/locale`).
     - Status badge text localizes dynamically while preserving exact status color mapping.
-  - Dedicated views for Dashboard, Orders, Items, Customer View, Customer Aliases, Area Map, Delivery Flow, Barcode Printer, Data Logger, Sync Manager, Search, Settings, User Management, and Role Management.
+  - Dedicated views for Dashboard, Orders, Items, Customer View, Customer Detail, Customer Aliases, Area Map, Delivery Flow, Barcode Printer, Shipping Labels, Data Logger, Sync Manager, Search, Settings, User Management, and Role Management.
   - **Interactive NTB Coverage & Client Map (`/areas`)**:
     - Read-only MapLibre GL JS map rendering official NTB Kabupaten/Kota administrative boundaries and plotted client coordinate dots (with automatic circular spider-offset for co-located facility units) over a first-party disk-cached basemap proxy (`Theme` CARTO Dark/Light, `Street` OSM, and `Satellite` Esri).
     - Hovering a region displays area order/customer/item totals and status breakdown; hovering a client dot takes priority and reveals client fulfillment metrics and optional click-through to filtered orders.
@@ -368,8 +373,9 @@ Business endpoints are under `/api/v1`. A slash-separated pair of methods and ca
 | `/orders`, `/orders/{id}` | GET | `order:read` (includes line items) |
 | `/items`; `/items/export` | GET | `item:read`; export also requires `item:export` |
 | `/purchase-orders` | GET | `purchase_order:read` |
-| `/customers`; `/areas` | GET | `customer:read`; `area:read` |
-| `/customers/location` | PUT | `alias:write` |
+| `/customers`, `/customers/{name}`; `/areas` | GET | `customer:read`; `area:read` |
+| `/customers/location` | PUT | `alias:write` (coordinates and/or delivery address/recipient) |
+| `/sender-info` | GET / PUT | `shipping:print` or `system:read` / `system:read` |
 | `/map-tiles/config`, `/map-tiles/{provider}/{z}/{x}/{y}` | GET | Any of `area:read`, `customer:read`, `alias:read`, `alias:write` |
 | `/admin/map-tiles/invalidate` | POST | `system:read` |
 | `/customer-aliases`; `/customer-aliases/{alias}` | GET / PUT / DELETE | `alias:read` / `alias:write` / `alias:delete` |
@@ -386,6 +392,7 @@ Business endpoints are under `/api/v1`. A slash-separated pair of methods and ca
 | `/delivery-drivers`, `/delivery-drivers/{id}` | GET / POST / PUT / DELETE | `driver:read` / `driver:create` / `driver:update` / `driver:delete` |
 | `/page-designs`, `/page-designs/{id}` | GET / POST / PUT / DELETE | `design:read` / `design:create` / `design:update` / `design:delete` |
 | `/label-layout-presets`, `/label-layout-presets/{id}` | GET / POST / PUT / DELETE | `preset:read` / `preset:create` / `preset:update` / `preset:delete` |
+| `/shipping-labels` (UI) | — | `shipping:print` |
 | `/accurate/*` | GET | `accurate:read` |
 | `/accurate/login`, `/accurate/database`, `/accurate/logout` | POST | `accurate:create`, `accurate:update`, `accurate:delete` respectively; all affect the shared connection |
 | `/datalogger/sessions`, `/datalogger/sessions/{id}`, `/datalogger/sessions/{id}/records`; `/datalogger/records/batch` | GET; POST | `logger_session:read` |

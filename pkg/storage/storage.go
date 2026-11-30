@@ -245,17 +245,23 @@ type CustomerSummary struct {
 	TotalItems    int            `json:"total_items"`
 	LastOrderDate string         `json:"last_order_date"`
 	StatusCounts  map[string]int `json:"status_counts"`
-	Latitude      *float64       `json:"latitude,omitempty"`
-	Longitude     *float64       `json:"longitude,omitempty"`
+	Latitude       *float64       `json:"latitude,omitempty"`
+	Longitude      *float64       `json:"longitude,omitempty"`
+	Address        *string        `json:"address,omitempty"`
+	RecipientName  *string        `json:"recipient_name,omitempty"`
+	RecipientPhone *string        `json:"recipient_phone,omitempty"`
 }
 
 // CustomerAliasGroup groups variant aliases under a canonical customer name and optional linked area.
 type CustomerAliasGroup struct {
-	Canonical string   `json:"canonical"`
-	Area      string   `json:"area,omitempty"`
-	Aliases   []string `json:"aliases"`
-	Latitude  *float64 `json:"latitude,omitempty"`
-	Longitude *float64 `json:"longitude,omitempty"`
+	Canonical      string   `json:"canonical"`
+	Area           string   `json:"area,omitempty"`
+	Aliases        []string `json:"aliases"`
+	Latitude       *float64 `json:"latitude,omitempty"`
+	Longitude      *float64 `json:"longitude,omitempty"`
+	Address        *string  `json:"address,omitempty"`
+	RecipientName  *string  `json:"recipient_name,omitempty"`
+	RecipientPhone *string  `json:"recipient_phone,omitempty"`
 }
 
 // AreaSummary represents aggregated area statistics.
@@ -459,8 +465,17 @@ func (s *Storage) migrate() error {
 
 	CREATE TABLE IF NOT EXISTS customer_locations (
 		customer TEXT PRIMARY KEY COLLATE NOCASE,
-		latitude REAL NOT NULL,
-		longitude REAL NOT NULL,
+		latitude REAL,
+		longitude REAL,
+		address TEXT NOT NULL DEFAULT '',
+		recipient_name TEXT NOT NULL DEFAULT '',
+		recipient_phone TEXT NOT NULL DEFAULT '',
+		updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
+	);
+
+	CREATE TABLE IF NOT EXISTS app_settings (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL DEFAULT '',
 		updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
 	);
 
@@ -669,6 +684,9 @@ func (s *Storage) migrate() error {
 			return fmt.Errorf("failed to add page design settings column: %w", err)
 		}
 	}
+	if err := s.migrateCustomerLocations(); err != nil {
+		return fmt.Errorf("failed to migrate customer locations: %w", err)
+	}
 	if err := s.migrateUserRoles(); err != nil {
 		return fmt.Errorf("failed to migrate user roles: %w", err)
 	}
@@ -728,6 +746,99 @@ func (s *Storage) migrate() error {
 	// Repair deliveries that have legacy dates or unparsed blob formats
 	if err := s.repairDeliveries(); err != nil {
 		return fmt.Errorf("failed to repair deliveries: %w", err)
+	}
+	return nil
+}
+
+func (s *Storage) migrateCustomerLocations() error {
+	rows, err := s.db.Query(`PRAGMA table_info(customer_locations)`)
+	if err != nil {
+		return err
+	}
+	var latNotNull, hasAddress, hasRecName, hasRecPhone bool
+	for rows.Next() {
+		var cid int
+		var name, dataType string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		switch name {
+		case "latitude":
+			latNotNull = notNull == 1
+		case "address":
+			hasAddress = true
+		case "recipient_name":
+			hasRecName = true
+		case "recipient_phone":
+			hasRecPhone = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if latNotNull {
+		addrExpr := "''"
+		if hasAddress {
+			addrExpr = "address"
+		}
+		recNameExpr := "''"
+		if hasRecName {
+			recNameExpr = "recipient_name"
+		}
+		recPhoneExpr := "''"
+		if hasRecPhone {
+			recPhoneExpr = "recipient_phone"
+		}
+		tx, err := s.db.BeginTx(context.Background(), nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(`
+			CREATE TABLE customer_locations_new (
+				customer TEXT PRIMARY KEY COLLATE NOCASE,
+				latitude REAL,
+				longitude REAL,
+				address TEXT NOT NULL DEFAULT '',
+				recipient_name TEXT NOT NULL DEFAULT '',
+				recipient_phone TEXT NOT NULL DEFAULT '',
+				updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
+			);
+		`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`
+			INSERT INTO customer_locations_new (customer, latitude, longitude, address, recipient_name, recipient_phone, updated_at)
+			SELECT customer, latitude, longitude, %s, %s, %s, updated_at FROM customer_locations;
+		`, addrExpr, recNameExpr, recPhoneExpr)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TABLE customer_locations; ALTER TABLE customer_locations_new RENAME TO customer_locations;`); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if !hasAddress {
+		if _, err := s.db.Exec(`ALTER TABLE customer_locations ADD COLUMN address TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasRecName {
+		if _, err := s.db.Exec(`ALTER TABLE customer_locations ADD COLUMN recipient_name TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasRecPhone {
+		if _, err := s.db.Exec(`ALTER TABLE customer_locations ADD COLUMN recipient_phone TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1575,19 +1686,37 @@ func (s *Storage) GetCustomerAliasesGrouped(ctx context.Context) ([]CustomerAlia
 		return nil, fmt.Errorf("error reading grouped customer alias rows: %w", err)
 	}
 
-	locMap := make(map[string][2]float64)
-	locRows, err := s.db.QueryContext(ctx, "SELECT customer, latitude, longitude FROM customer_locations")
+	type locDetails struct {
+		lat            *float64
+		lng            *float64
+		address        string
+		recipientName  string
+		recipientPhone string
+	}
+	locMap := make(map[string]locDetails)
+	locRows, err := s.db.QueryContext(ctx, "SELECT customer, latitude, longitude, address, recipient_name, recipient_phone FROM customer_locations")
 	if err != nil {
 		return nil, fmt.Errorf("failed to query customer locations: %w", err)
 	}
 	defer locRows.Close()
 	for locRows.Next() {
 		var cust string
-		var lat, lng float64
-		if err := locRows.Scan(&cust, &lat, &lng); err != nil {
+		var lat, lng sql.NullFloat64
+		var addr, recName, recPhone string
+		if err := locRows.Scan(&cust, &lat, &lng, &addr, &recName, &recPhone); err != nil {
 			return nil, fmt.Errorf("failed to scan customer location: %w", err)
 		}
-		locMap[strings.ToLower(strings.TrimSpace(cust))] = [2]float64{lat, lng}
+		var d locDetails
+		if lat.Valid && lng.Valid {
+			vLat := lat.Float64
+			vLng := lng.Float64
+			d.lat = &vLat
+			d.lng = &vLng
+		}
+		d.address = addr
+		d.recipientName = recName
+		d.recipientPhone = recPhone
+		locMap[strings.ToLower(strings.TrimSpace(cust))] = d
 	}
 	if err := locRows.Err(); err != nil {
 		return nil, fmt.Errorf("error reading customer location rows: %w", err)
@@ -1600,11 +1729,21 @@ func (s *Storage) GetCustomerAliasesGrouped(ctx context.Context) ([]CustomerAlia
 			Area:      areaMap[c],
 			Aliases:   groupsMap[c],
 		}
-		if coords, ok := locMap[strings.ToLower(strings.TrimSpace(c))]; ok {
-			lat := coords[0]
-			lng := coords[1]
-			grp.Latitude = &lat
-			grp.Longitude = &lng
+		if d, ok := locMap[strings.ToLower(strings.TrimSpace(c))]; ok {
+			grp.Latitude = d.lat
+			grp.Longitude = d.lng
+			if d.address != "" {
+				v := d.address
+				grp.Address = &v
+			}
+			if d.recipientName != "" {
+				v := d.recipientName
+				grp.RecipientName = &v
+			}
+			if d.recipientPhone != "" {
+				v := d.recipientPhone
+				grp.RecipientPhone = &v
+			}
 		}
 		result = append(result, grp)
 	}
@@ -1641,11 +1780,14 @@ func (s *Storage) GetCustomerAliasesFlat(ctx context.Context) ([]model.CustomerA
 	return result, nil
 }
 
-// CustomerLocation represents a saved WGS84 coordinate pair for a customer.
+// CustomerLocation represents saved WGS84 coordinates and delivery contact details for a customer.
 type CustomerLocation struct {
-	Customer  string  `json:"customer"`
-	Latitude  float64 `json:"latitude"`
-	Longitude float64 `json:"longitude"`
+	Customer       string   `json:"customer"`
+	Latitude       *float64 `json:"latitude,omitempty"`
+	Longitude      *float64 `json:"longitude,omitempty"`
+	Address        string   `json:"address,omitempty"`
+	RecipientName  string   `json:"recipient_name,omitempty"`
+	RecipientPhone string   `json:"recipient_phone,omitempty"`
 }
 
 // CustomerAliasesDocument represents the versioned JSON interchange document for customer aliases.
@@ -1684,8 +1826,8 @@ func validateCoordinates(lat, lng float64) error {
 	return nil
 }
 
-// SetCustomerLocation creates, updates, or clears WGS84 coordinates for a customer.
-func (s *Storage) SetCustomerLocation(ctx context.Context, customer string, lat, lng *float64) error {
+// SetCustomerDetails creates, updates, or clears WGS84 coordinates and contact details for a customer.
+func (s *Storage) SetCustomerDetails(ctx context.Context, customer string, lat, lng *float64, address, recipientName, recipientPhone string) error {
 	trimmed := strings.TrimSpace(customer)
 	if trimmed == "" {
 		return &ValidationError{Message: "customer cannot be empty"}
@@ -1693,33 +1835,85 @@ func (s *Storage) SetCustomerLocation(ctx context.Context, customer string, lat,
 	if (lat == nil) != (lng == nil) {
 		return &ValidationError{Message: "latitude and longitude must both be provided or both be null"}
 	}
-	if lat == nil && lng == nil {
+	trimmedAddr := strings.TrimSpace(address)
+	trimmedRecName := strings.TrimSpace(recipientName)
+	trimmedRecPhone := strings.TrimSpace(recipientPhone)
+	if lat == nil && lng == nil && trimmedAddr == "" && trimmedRecName == "" && trimmedRecPhone == "" {
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM customer_locations WHERE customer = ? COLLATE NOCASE`, trimmed); err != nil {
-			return fmt.Errorf("failed to clear customer location: %w", err)
+			return fmt.Errorf("failed to clear customer details: %w", err)
 		}
 		return nil
 	}
-	if err := validateCoordinates(*lat, *lng); err != nil {
-		return err
+	var latArg, lngArg any
+	if lat != nil && lng != nil {
+		if err := validateCoordinates(*lat, *lng); err != nil {
+			return err
+		}
+		latArg = *lat
+		lngArg = *lng
 	}
 	query := `
-		INSERT INTO customer_locations (customer, latitude, longitude, updated_at)
-		VALUES (?, ?, ?, datetime('now'))
+		INSERT INTO customer_locations (customer, latitude, longitude, address, recipient_name, recipient_phone, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
 		ON CONFLICT(customer) DO UPDATE SET
 			customer = excluded.customer,
 			latitude = excluded.latitude,
 			longitude = excluded.longitude,
+			address = excluded.address,
+			recipient_name = excluded.recipient_name,
+			recipient_phone = excluded.recipient_phone,
 			updated_at = datetime('now')
 	`
-	if _, err := s.db.ExecContext(ctx, query, trimmed, *lat, *lng); err != nil {
-		return fmt.Errorf("failed to set customer location: %w", err)
+	if _, err := s.db.ExecContext(ctx, query, trimmed, latArg, lngArg, trimmedAddr, trimmedRecName, trimmedRecPhone); err != nil {
+		return fmt.Errorf("failed to set customer details: %w", err)
 	}
 	return nil
 }
 
-// GetCustomerLocations returns all saved customer coordinates ordered by customer name.
+// SetCustomerLocation creates, updates, or clears WGS84 coordinates for a customer while preserving contact details.
+func (s *Storage) SetCustomerLocation(ctx context.Context, customer string, lat, lng *float64) error {
+	trimmed := strings.TrimSpace(customer)
+	if trimmed == "" {
+		return &ValidationError{Message: "customer cannot be empty"}
+	}
+	var addr, recName, recPhone string
+	err := s.db.QueryRowContext(ctx, `SELECT address, recipient_name, recipient_phone FROM customer_locations WHERE customer = ? COLLATE NOCASE`, trimmed).Scan(&addr, &recName, &recPhone)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("failed to load existing customer details: %w", err)
+	}
+	return s.SetCustomerDetails(ctx, trimmed, lat, lng, addr, recName, recPhone)
+}
+
+// GetCustomerLocationRow returns the stored location and contact details for a customer if present.
+func (s *Storage) GetCustomerLocationRow(ctx context.Context, customer string) (*CustomerLocation, error) {
+	trimmed := strings.TrimSpace(customer)
+	if trimmed == "" {
+		return nil, &ValidationError{Message: "customer cannot be empty"}
+	}
+	var loc CustomerLocation
+	var lat, lng sql.NullFloat64
+	err := s.db.QueryRowContext(ctx,
+		"SELECT customer, latitude, longitude, address, recipient_name, recipient_phone FROM customer_locations WHERE customer = ? COLLATE NOCASE",
+		trimmed,
+	).Scan(&loc.Customer, &lat, &lng, &loc.Address, &loc.RecipientName, &loc.RecipientPhone)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query customer location: %w", err)
+	}
+	if lat.Valid && lng.Valid {
+		vLat := lat.Float64
+		vLng := lng.Float64
+		loc.Latitude = &vLat
+		loc.Longitude = &vLng
+	}
+	return &loc, nil
+}
+
+// GetCustomerLocations returns all saved customer locations and contact details ordered by customer name.
 func (s *Storage) GetCustomerLocations(ctx context.Context) ([]CustomerLocation, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT customer, latitude, longitude FROM customer_locations ORDER BY customer COLLATE NOCASE")
+	rows, err := s.db.QueryContext(ctx, "SELECT customer, latitude, longitude, address, recipient_name, recipient_phone FROM customer_locations ORDER BY customer COLLATE NOCASE")
 	if err != nil {
 		return nil, fmt.Errorf("failed to query customer locations: %w", err)
 	}
@@ -1728,8 +1922,15 @@ func (s *Storage) GetCustomerLocations(ctx context.Context) ([]CustomerLocation,
 	var result []CustomerLocation
 	for rows.Next() {
 		var loc CustomerLocation
-		if err := rows.Scan(&loc.Customer, &loc.Latitude, &loc.Longitude); err != nil {
+		var lat, lng sql.NullFloat64
+		if err := rows.Scan(&loc.Customer, &lat, &lng, &loc.Address, &loc.RecipientName, &loc.RecipientPhone); err != nil {
 			return nil, fmt.Errorf("failed to scan customer location: %w", err)
+		}
+		if lat.Valid && lng.Valid {
+			vLat := lat.Float64
+			vLng := lng.Float64
+			loc.Latitude = &vLat
+			loc.Longitude = &vLng
 		}
 		result = append(result, loc)
 	}
@@ -1863,9 +2064,12 @@ func (s *Storage) ImportCustomerAliasesJSON(ctx context.Context, data []byte, mo
 			Area      *string `json:"area"`
 		} `json:"aliases"`
 		Locations *[]struct {
-			Customer  *string  `json:"customer"`
-			Latitude  *float64 `json:"latitude"`
-			Longitude *float64 `json:"longitude"`
+			Customer       *string  `json:"customer"`
+			Latitude       *float64 `json:"latitude"`
+			Longitude      *float64 `json:"longitude"`
+			Address        *string  `json:"address"`
+			RecipientName  *string  `json:"recipient_name"`
+			RecipientPhone *string  `json:"recipient_phone"`
 		} `json:"locations"`
 	}
 
@@ -1929,11 +2133,31 @@ func (s *Storage) ImportCustomerAliasesJSON(ctx context.Context, data []byte, mo
 			if entry.Customer == nil || strings.TrimSpace(*entry.Customer) == "" {
 				return res, &ValidationError{Message: fmt.Sprintf("location %d: customer cannot be empty", idx+1)}
 			}
-			if entry.Latitude == nil || entry.Longitude == nil {
-				return res, &ValidationError{Message: fmt.Sprintf("location %d: latitude and longitude are required", idx+1)}
+			if (entry.Latitude == nil) != (entry.Longitude == nil) {
+				return res, &ValidationError{Message: fmt.Sprintf("location %d: latitude and longitude must both be provided or both be omitted", idx+1)}
 			}
-			if err := validateCoordinates(*entry.Latitude, *entry.Longitude); err != nil {
-				return res, &ValidationError{Message: fmt.Sprintf("location %d: %s", idx+1, err.Error())}
+			var latPtr, lngPtr *float64
+			if entry.Latitude != nil && entry.Longitude != nil {
+				if err := validateCoordinates(*entry.Latitude, *entry.Longitude); err != nil {
+					return res, &ValidationError{Message: fmt.Sprintf("location %d: %s", idx+1, err.Error())}
+				}
+				vLat := *entry.Latitude
+				vLng := *entry.Longitude
+				latPtr = &vLat
+				lngPtr = &vLng
+			}
+			var addr, recName, recPhone string
+			if entry.Address != nil {
+				addr = strings.TrimSpace(*entry.Address)
+			}
+			if entry.RecipientName != nil {
+				recName = strings.TrimSpace(*entry.RecipientName)
+			}
+			if entry.RecipientPhone != nil {
+				recPhone = strings.TrimSpace(*entry.RecipientPhone)
+			}
+			if latPtr == nil && addr == "" && recName == "" && recPhone == "" {
+				return res, &ValidationError{Message: fmt.Sprintf("location %d: latitude and longitude or contact details are required", idx+1)}
 			}
 			trimmedCustomer := strings.TrimSpace(*entry.Customer)
 			key := strings.ToLower(trimmedCustomer)
@@ -1941,9 +2165,12 @@ func (s *Storage) ImportCustomerAliasesJSON(ctx context.Context, data []byte, mo
 				locOrder = append(locOrder, key)
 			}
 			locDedup[key] = CustomerLocation{
-				Customer:  trimmedCustomer,
-				Latitude:  *entry.Latitude,
-				Longitude: *entry.Longitude,
+				Customer:       trimmedCustomer,
+				Latitude:       latPtr,
+				Longitude:      lngPtr,
+				Address:        addr,
+				RecipientName:  recName,
+				RecipientPhone: recPhone,
 			}
 		}
 		validatedLocations = make([]CustomerLocation, 0, len(locOrder))
@@ -1989,16 +2216,24 @@ func (s *Storage) ImportCustomerAliasesJSON(ctx context.Context, data []byte, mo
 	}
 
 	for _, loc := range validatedLocations {
+		var latArg, lngArg any
+		if loc.Latitude != nil && loc.Longitude != nil {
+			latArg = *loc.Latitude
+			lngArg = *loc.Longitude
+		}
 		locQuery := `
-			INSERT INTO customer_locations (customer, latitude, longitude, updated_at)
-			VALUES (?, ?, ?, datetime('now'))
+			INSERT INTO customer_locations (customer, latitude, longitude, address, recipient_name, recipient_phone, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
 			ON CONFLICT(customer) DO UPDATE SET
 				customer = excluded.customer,
 				latitude = excluded.latitude,
 				longitude = excluded.longitude,
+				address = excluded.address,
+				recipient_name = excluded.recipient_name,
+				recipient_phone = excluded.recipient_phone,
 				updated_at = datetime('now')
 		`
-		if _, err := tx.ExecContext(ctx, locQuery, loc.Customer, loc.Latitude, loc.Longitude); err != nil {
+		if _, err := tx.ExecContext(ctx, locQuery, loc.Customer, latArg, lngArg, loc.Address, loc.RecipientName, loc.RecipientPhone); err != nil {
 			return res, fmt.Errorf("failed to import customer location: %w", err)
 		}
 	}
@@ -3240,12 +3475,12 @@ func (s *Storage) GetCustomers(ctx context.Context, search, area string, limit, 
 	query := `
 		SELECT o.customer, COALESCE(MAX(o.area), ''), COUNT(DISTINCT o.id) as total_orders,
 		       COUNT(i.id) as total_items, COALESCE(MAX(o.tanggal), '') as last_order_date,
-		       MAX(cl.latitude), MAX(cl.longitude)
+		       MAX(cl.latitude), MAX(cl.longitude),
+		       COALESCE(MAX(cl.address), ''), COALESCE(MAX(cl.recipient_name), ''), COALESCE(MAX(cl.recipient_phone), '')
 		FROM orders o
 		LEFT JOIN items i ON i.order_id = o.id
 		LEFT JOIN customer_locations cl ON cl.customer = o.customer COLLATE NOCASE
 	` + whereClause + " GROUP BY o.customer ORDER BY total_orders DESC"
-
 	queryArgs := append([]any{}, args...)
 	if limit > 0 {
 		query += " LIMIT ?"
@@ -3270,7 +3505,8 @@ func (s *Storage) GetCustomers(ctx context.Context, search, area string, limit, 
 	for rows.Next() {
 		var cs CustomerSummary
 		var lat, lng sql.NullFloat64
-		if err := rows.Scan(&cs.Name, &cs.Area, &cs.TotalOrders, &cs.TotalItems, &cs.LastOrderDate, &lat, &lng); err != nil {
+		var addr, recName, recPhone string
+		if err := rows.Scan(&cs.Name, &cs.Area, &cs.TotalOrders, &cs.TotalItems, &cs.LastOrderDate, &lat, &lng, &addr, &recName, &recPhone); err != nil {
 			return nil, 0, fmt.Errorf("failed to scan customer summary: %w", err)
 		}
 		if lat.Valid && lng.Valid {
@@ -3278,6 +3514,15 @@ func (s *Storage) GetCustomers(ctx context.Context, search, area string, limit, 
 			vLng := lng.Float64
 			cs.Latitude = &vLat
 			cs.Longitude = &vLng
+		}
+		if addr != "" {
+			cs.Address = &addr
+		}
+		if recName != "" {
+			cs.RecipientName = &recName
+		}
+		if recPhone != "" {
+			cs.RecipientPhone = &recPhone
 		}
 		cs.StatusCounts = make(map[string]int)
 		customers = append(customers, cs)
@@ -3328,6 +3573,176 @@ func (s *Storage) GetCustomers(ctx context.Context, search, area string, limit, 
 		customers = []CustomerSummary{}
 	}
 	return customers, total, nil
+}
+
+// GetCustomerByName returns aggregated summary and contact details for a single customer (case-insensitive).
+func (s *Storage) GetCustomerByName(ctx context.Context, name string) (*CustomerSummary, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: customer name cannot be empty", ErrNotFound)
+	}
+
+	var cs CustomerSummary
+	var lat, lng sql.NullFloat64
+	var addr, recName, recPhone string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(o.customer), ''), COALESCE(MAX(o.area), ''), COUNT(DISTINCT o.id),
+		       COUNT(i.id), COALESCE(MAX(o.tanggal), ''),
+		       MAX(cl.latitude), MAX(cl.longitude),
+		       COALESCE(MAX(cl.address), ''), COALESCE(MAX(cl.recipient_name), ''), COALESCE(MAX(cl.recipient_phone), '')
+		FROM orders o
+		LEFT JOIN items i ON i.order_id = o.id
+		LEFT JOIN customer_locations cl ON cl.customer = o.customer COLLATE NOCASE
+		WHERE o.customer = ? COLLATE NOCASE
+	`, trimmed).Scan(&cs.Name, &cs.Area, &cs.TotalOrders, &cs.TotalItems, &cs.LastOrderDate, &lat, &lng, &addr, &recName, &recPhone)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query customer: %w", err)
+	}
+	if cs.TotalOrders == 0 || cs.Name == "" {
+		return nil, fmt.Errorf("%w: customer %q not found", ErrNotFound, trimmed)
+	}
+	if lat.Valid && lng.Valid {
+		vLat := lat.Float64
+		vLng := lng.Float64
+		cs.Latitude = &vLat
+		cs.Longitude = &vLng
+	}
+	if addr != "" {
+		cs.Address = &addr
+	}
+	if recName != "" {
+		cs.RecipientName = &recName
+	}
+	if recPhone != "" {
+		cs.RecipientPhone = &recPhone
+	}
+	cs.StatusCounts = make(map[string]int)
+
+	sRows, err := s.db.QueryContext(ctx, `
+		SELECT status_order, COUNT(*)
+		FROM items
+		WHERE customer = ? COLLATE NOCASE AND status_order != ''
+		GROUP BY status_order
+	`, trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query customer status counts: %w", err)
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var st string
+		var count int
+		if err := sRows.Scan(&st, &count); err != nil {
+			return nil, fmt.Errorf("failed to scan customer status count: %w", err)
+		}
+		cs.StatusCounts[st] = count
+	}
+	if err := sRows.Err(); err != nil {
+		return nil, fmt.Errorf("error reading customer status counts: %w", err)
+	}
+
+	return &cs, nil
+}
+
+// GetAppSetting returns a stored setting value or empty string if unset.
+func (s *Storage) GetAppSetting(ctx context.Context, key string) (string, error) {
+	var val string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to get app setting %q: %w", key, err)
+	}
+	return val, nil
+}
+
+// SetAppSetting upserts a single application setting value.
+func (s *Storage) SetAppSetting(ctx context.Context, key, value string) error {
+	trimmedKey := strings.TrimSpace(key)
+	if trimmedKey == "" {
+		return &ValidationError{Message: "setting key cannot be empty"}
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO app_settings (key, value, updated_at)
+		VALUES (?, ?, datetime('now'))
+		ON CONFLICT(key) DO UPDATE SET
+			value = excluded.value,
+			updated_at = datetime('now')
+	`, trimmedKey, value)
+	if err != nil {
+		return fmt.Errorf("failed to set app setting %q: %w", trimmedKey, err)
+	}
+	return nil
+}
+
+// GetAppSettings retrieves a map of stored values for the requested keys.
+func (s *Storage) GetAppSettings(ctx context.Context, keys []string) (map[string]string, error) {
+	result := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return result, nil
+	}
+	placeholders := make([]string, len(keys))
+	args := make([]any, len(keys))
+	for i, k := range keys {
+		placeholders[i] = "?"
+		args[i] = k
+		result[k] = ""
+	}
+	query := fmt.Sprintf(`SELECT key, value FROM app_settings WHERE key IN (%s)`, strings.Join(placeholders, ","))
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query app settings: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, fmt.Errorf("failed to scan app setting: %w", err)
+		}
+		result[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error reading app settings: %w", err)
+	}
+	return result, nil
+}
+
+// SetAppSettings atomically upserts multiple application settings in one transaction.
+func (s *Storage) SetAppSettings(ctx context.Context, settings map[string]string) error {
+	if len(settings) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin app settings transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO app_settings (key, value, updated_at)
+		VALUES (?, ?, datetime('now'))
+		ON CONFLICT(key) DO UPDATE SET
+			value = excluded.value,
+			updated_at = datetime('now')
+	`)
+	if err != nil {
+		return fmt.Errorf("failed to prepare app setting upsert: %w", err)
+	}
+	defer stmt.Close()
+
+	for k, v := range settings {
+		trimmedKey := strings.TrimSpace(k)
+		if trimmedKey == "" {
+			return &ValidationError{Message: "setting key cannot be empty"}
+		}
+		if _, err := stmt.ExecContext(ctx, trimmedKey, v); err != nil {
+			return fmt.Errorf("failed to set app setting %q: %w", trimmedKey, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit app settings transaction: %w", err)
+	}
+	return nil
 }
 
 // GetAreas returns area summaries with aggregated metrics and status counts.

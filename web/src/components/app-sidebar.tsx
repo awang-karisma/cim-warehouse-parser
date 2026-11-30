@@ -23,6 +23,7 @@ import {
   IconUserCog,
   IconShieldCog,
   IconLoader2,
+  IconTag,
   type IconProps,
 } from '@tabler/icons-solidjs';
 
@@ -285,6 +286,7 @@ export const AppSidebar: Component = () => {
 	] },
 	{ label: t('navGroups.tools'), items: [
 		{ href: ROUTES.barcode, label: t('nav.barcodePrinter'), icon: IconBarcode },
+		{ href: ROUTES.shippingLabels, label: t('nav.shippingLabels'), icon: IconTag },
 		{ href: ROUTES.datalogger, label: t('nav.datalogger'), icon: IconThermometer },
 		{ href: ROUTES.search, label: t('nav.search'), icon: IconSearch },
 	] },

@@ -383,6 +383,14 @@ func (s *Server) registerOperations() {
 		Description: "List aggregated customer summaries with status breakdowns and pagination",
 		Tags:        []string{"customers"},
 	}, s.handleListCustomers)
+	registerOperation(s, allOf(model.PermCustomerRead), huma.Operation{
+		OperationID: "get-customer-by-name",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/customers/{name}",
+		Summary:     "Get customer detail",
+		Description: "Get aggregated customer summary, coordinates, and delivery contact details by customer name",
+		Tags:        []string{"customers"},
+	}, s.handleGetCustomerByName)
 
 	registerOperation(s, allOf(model.PermAreaRead), huma.Operation{
 		OperationID: "list-areas",
@@ -455,6 +463,22 @@ func (s *Server) registerOperations() {
 		Description: "Set or clear WGS84 latitude and longitude coordinates for a customer",
 		Tags:        []string{"customers"},
 	}, s.handleSetCustomerLocation)
+	registerOperation(s, anyOf(model.PermShippingPrint, model.PermSystemRead), huma.Operation{
+		OperationID: "get-sender-info",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sender-info",
+		Summary:     "Get sender info",
+		Description: "Get company sender identity and address printed on shipping labels",
+		Tags:        []string{"config"},
+	}, s.handleGetSenderInfo)
+	registerOperation(s, allOf(model.PermSystemRead), huma.Operation{
+		OperationID: "set-sender-info",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/sender-info",
+		Summary:     "Update sender info",
+		Description: "Update company sender identity and address printed on shipping labels",
+		Tags:        []string{"config"},
+	}, s.handleSetSenderInfo)
 
 	registerOperation(s, allOf(model.PermWorkdayRead), huma.Operation{
 		OperationID: "get-workday-policies",

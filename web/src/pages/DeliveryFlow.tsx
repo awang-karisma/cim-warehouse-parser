@@ -16,7 +16,8 @@ import {
   batch,
 } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { useSearchParams } from '@solidjs/router';
+import { useSearchParams, useNavigate } from '@solidjs/router';
+import { shippingLabelsCustomersPath } from '~/routes';
 import {
   getDeliveryCandidates,
   getDeliveryDrivers,
@@ -89,6 +90,7 @@ import {
   IconFilePlus,
   IconNotes,
   IconPencil,
+  IconTag,
 } from '@tabler/icons-solidjs';
 
 function parseQty(val?: string): number {
@@ -150,6 +152,7 @@ interface AreaGroupSummary {
 export const DeliveryFlow: Component = () => {
   const { t, formatDate } = useI18n();
   const auth = useAuth();
+  const navigate = useNavigate();
   let disposed = false;
   onCleanup(() => { disposed = true; });
   const getRunStatusLabel = (status: string) => {
@@ -3134,6 +3137,26 @@ export const DeliveryFlow: Component = () => {
                                 >
                                   <IconPrinter class="size-4" aria-hidden="true" />
                                 </Button>
+                                <Show when={auth.can('shipping:print') && (run().items || []).some((it) => Boolean(it.customer?.trim()))}>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    class="h-9 lg:h-8 gap-1.5 text-xs"
+                                    title={t('deliveryFlow.printStickers')}
+                                    aria-label={t('deliveryFlow.printStickers')}
+                                    onClick={() => {
+                                      const names = Array.from(
+                                        new Set((run().items || []).map((it) => it.customer?.trim()).filter(Boolean) as string[])
+                                      );
+                                      if (names.length === 0) return;
+                                      navigate(shippingLabelsCustomersPath(names));
+                                    }}
+                                  >
+                                    <IconTag class="size-3.5" aria-hidden="true" />
+                                    <span class="hidden sm:inline">{t('deliveryFlow.printStickers')}</span>
+                                  </Button>
+                                </Show>
                               </>
                             )}
                           </Show>

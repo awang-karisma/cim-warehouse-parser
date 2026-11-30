@@ -138,6 +138,25 @@ export interface CustomerSummary {
   status_counts: Record<string, number>;
   latitude?: number | null;
   longitude?: number | null;
+  address?: string;
+  recipient_name?: string;
+  recipient_phone?: string;
+}
+
+export interface SenderInfo {
+  company_name: string;
+  address: string;
+  name: string;
+  phone: string;
+}
+
+export interface ShippingLabelItem {
+  customer: string;
+  area: string;
+  address: string;
+  recipient_name: string;
+  recipient_phone: string;
+  quantity: number;
 }
 
 export interface AreaSummary {
@@ -250,6 +269,9 @@ export interface CustomerAliasGroup {
   aliases: string[];
   latitude?: number | null;
   longitude?: number | null;
+  address?: string;
+  recipient_name?: string;
+  recipient_phone?: string;
 }
 
 export interface CustomerAliasesResponse {
