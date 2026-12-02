@@ -207,12 +207,14 @@ export const DeliveryFlow: Component = () => {
   const [searchTerm, setSearchTerm] = createSignal('');
   const [readyInWarehouseOnly, setReadyInWarehouseOnly] = createSignal(false);
   const [includeClientHold, setIncludeClientHold] = createSignal(false);
+  const [unassignedOnly, setUnassignedOnly] = createSignal(false);
   const [selectedAreaFilter, setSelectedAreaFilter] = createSignal<string | null>(null);
 
   const enabledFilterCount = createMemo(() => {
     let count = 0;
     if (readyInWarehouseOnly()) count++;
     if (includeClientHold()) count++;
+    if (unassignedOnly()) count++;
     if (selectedAreaFilter()) count++;
     return count;
   });
@@ -226,6 +228,8 @@ export const DeliveryFlow: Component = () => {
   const [draftItems, setDraftItems] = createSignal<Map<string, DraftItemSelection>>(new Map());
   const [isSavingRun, setIsSavingRun] = createSignal(false);
   const [plannerError, setPlannerError] = createSignal('');
+  const [editingRunId, setEditingRunId] = createSignal<number | null>(null);
+  const [overwriteDraftTarget, setOverwriteDraftTarget] = createSignal<DeliveryRun | null>(null);
 
   // Runs & Dispatch Workspace state (Tab 2 - Mockup 1)
   type GroupBy = 'destination' | 'none';
@@ -267,8 +271,10 @@ export const DeliveryFlow: Component = () => {
   const activeRunItemKeys = createMemo(() => {
     const map = new Map<string, { runId: number; driverName: string; plannedQty: string; status: string }>();
     const runs = runsData()?.runs || [];
+    const skipRunId = editingRunId();
     for (const r of runs) {
-		if (([DELIVERY_RUN_STATUS.PLANNED, DELIVERY_RUN_STATUS.PICKING, DELIVERY_RUN_STATUS.READY] as readonly string[]).includes(r.status || '')) {
+      if (skipRunId !== null && r.id === skipRunId) continue;
+      if (([DELIVERY_RUN_STATUS.PLANNED, DELIVERY_RUN_STATUS.PICKING, DELIVERY_RUN_STATUS.READY, DELIVERY_RUN_STATUS.DISPATCHED] as readonly string[]).includes(r.status || '')) {
         for (const it of r.items || []) {
           if (it.source_key) {
             map.set(it.source_key, {
@@ -300,6 +306,10 @@ export const DeliveryFlow: Component = () => {
     }
 
 	if (!includeClientHold() && sOrder === ORDER_STATUS.PENDING) {
+      return false;
+    }
+
+    if (unassignedOnly() && order && activeRunItemKeys().has(makeItemKey(order, item))) {
       return false;
     }
 
@@ -395,7 +405,7 @@ export const DeliveryFlow: Component = () => {
 
   // Toggle item selection in draft
   const toggleItemSelection = (order: Order, item: OrderItem) => {
-    if (!auth.can('delivery:create')) return;
+    if (!canPlanDraft()) return;
     const key = makeItemKey(order, item);
     const next = new Map(draftItems());
     if (next.has(key)) {
@@ -414,7 +424,7 @@ export const DeliveryFlow: Component = () => {
 
   // Order-level select toggle
   const toggleOrderSelection = (order: Order) => {
-    if (!auth.can('delivery:create')) return;
+    if (!canPlanDraft()) return;
     const eligible = (order.items || []).filter((it) => isItemEligible(it, order));
     const next = new Map(draftItems());
     const allSelected = eligible.every((it) => next.has(makeItemKey(order, it)));
@@ -442,7 +452,7 @@ export const DeliveryFlow: Component = () => {
 
   // Quick select Ready in Order
   const selectReadyInOrder = (order: Order) => {
-    if (!auth.can('delivery:create')) return;
+    if (!canPlanDraft()) return;
     const readyItems = (order.items || []).filter(
 		(it) => isItemEligible(it, order) && (it.status_barang || '').trim().toUpperCase() === STOCK_STATUS.WAREHOUSE
     );
@@ -464,7 +474,7 @@ export const DeliveryFlow: Component = () => {
 
   // Quick select Ready in Area
   const selectReadyInArea = (area: string) => {
-    if (!auth.can('delivery:create')) return;
+    if (!canPlanDraft()) return;
     const targetOrders = candidateOrders().filter((o) => (o.area?.trim() || 'Unassigned') === area);
     const next = new Map(draftItems());
     for (const ord of targetOrders) {
@@ -506,7 +516,7 @@ export const DeliveryFlow: Component = () => {
     };
   });
   const removeDraftItem = (key: string) => {
-    if (!auth.can('delivery:create')) return;
+    if (!canPlanDraft()) return;
     setDraftItems((prev) => {
       const next = new Map(prev);
       next.delete(key);
@@ -514,8 +524,9 @@ export const DeliveryFlow: Component = () => {
     });
   };
 
+  const canPlanDraft = () => auth.can(editingRunId() ? 'delivery:update' : 'delivery:create');
   const isDraft = () => selectedRunId() === null && draftItems().size > 0;
-  const canEditWorkspace = () => auth.can(isDraft() ? 'delivery:create' : 'delivery:update');
+  const canEditWorkspace = () => auth.can(isDraft() ? (editingRunId() ? 'delivery:update' : 'delivery:create') : 'delivery:update');
   const pickedRun = createMemo<DeliveryRun | null>(() => {
     if (isDraft()) return null;
     const runs = runsData()?.runs || [];
@@ -655,8 +666,10 @@ export const DeliveryFlow: Component = () => {
   };
 
   // Save Draft Delivery Run
+  // Save Draft Delivery Run (or update existing run when editingRunId is set)
   const handleSaveRun = async () => {
-    if (!auth.can('delivery:create')) return;
+    const editId = editingRunId();
+    if (!auth.can(editId ? 'delivery:update' : 'delivery:create')) return;
     setPlannerError('');
     const dName = driverName().trim() || t('deliveryFlow.unassigned');
     const dDate = deliveryDate().trim();
@@ -670,29 +683,40 @@ export const DeliveryFlow: Component = () => {
       return;
     }
 
+    const existingRun = editId ? (runsData()?.runs || []).find((r) => r.id === editId) : undefined;
+    const existingByKey = new Map<string, DeliveryRunItem>();
+    for (const it of existingRun?.items || []) {
+      if (it.source_key) existingByKey.set(it.source_key, it);
+    }
+
     setIsSavingRun(true);
     try {
-      const runItems: DeliveryRunItem[] = selected.map((s) => ({
-        source_key: makeItemKey(s.order, s.item),
-        row_index: s.item.row_index || 0,
-        order_id: s.order.id,
-        order_number: s.order.order_number || '',
-        ecatalog_number: s.order.ecatalog_number || '',
-        tanggal: typeof s.order.tanggal === 'string' ? s.order.tanggal : '',
-        customer: s.order.customer || '',
-        area: s.order.area || '',
-        nama_barang: s.item.nama_barang,
-        satuan: s.item.satuan || '',
-        jumlah: s.item.jumlah || '',
-        belum_terkirim: s.item.belum_terkirim || '',
-        planned_qty: s.planned_qty,
-        status_order: s.item.status_order || '',
-        status_barang: s.item.status_barang || '',
-        keterangan: s.item.keterangan || '',
-        catatan: s.item.catatan || '',
-        note: s.note,
-        picked: false,
-      }));
+      const runItems: DeliveryRunItem[] = selected.map((s) => {
+        const key = makeItemKey(s.order, s.item);
+        const prev = existingByKey.get(key);
+        return {
+          source_key: key,
+          row_index: s.item.row_index || 0,
+          order_id: s.order.id,
+          order_number: s.order.order_number || '',
+          ecatalog_number: s.order.ecatalog_number || '',
+          tanggal: typeof s.order.tanggal === 'string' ? s.order.tanggal : '',
+          customer: s.order.customer || '',
+          area: s.order.area || '',
+          nama_barang: s.item.nama_barang,
+          satuan: s.item.satuan || '',
+          jumlah: s.item.jumlah || '',
+          belum_terkirim: s.item.belum_terkirim || '',
+          planned_qty: s.planned_qty,
+          status_order: s.item.status_order || '',
+          status_barang: s.item.status_barang || '',
+          keterangan: s.item.keterangan || '',
+          catatan: s.item.catatan || '',
+          note: s.note,
+          picked: prev ? Boolean(prev.picked) : false,
+          picked_at: prev?.picked_at,
+        };
+      });
 
       const payload: DeliveryRun = {
         title: runTitle().trim(),
@@ -700,13 +724,15 @@ export const DeliveryFlow: Component = () => {
         driver_name: dName,
         areas: draftStats().areas,
         delivery_date: dDate,
-        status: DELIVERY_RUN_STATUS.PLANNED,
+        status: existingRun?.status || DELIVERY_RUN_STATUS.PLANNED,
         notes: runNotes().trim(),
         items: runItems,
       };
 
-      const res = await createDeliveryRun(payload);
-      captureEvent('delivery_run_created', {
+      const res = editId
+        ? await updateDeliveryRun(editId, payload)
+        : await createDeliveryRun(payload);
+      captureEvent(editId ? 'delivery_run_updated_from_draft' : 'delivery_run_created', {
         item_count: runItems.length,
         order_count: draftStats().totalOrders,
         planned_unit_count: draftStats().totalPlannedUnits,
@@ -718,11 +744,12 @@ export const DeliveryFlow: Component = () => {
 
       batch(() => {
         setDraftItems(new Map());
+        setEditingRunId(null);
         setRunTitle('');
         setRunNotes('');
         setSelectedDriverId(null);
         setDriverName('');
-        setSelectedRunId(savedRun.id || null);
+        setSelectedRunId(savedRun.id || editId || null);
         setRunsEditAll(false);
         setRunsDispatchOpen(false);
         setRunsFilterOpen(false);
@@ -739,6 +766,78 @@ export const DeliveryFlow: Component = () => {
     } finally {
       setIsSavingRun(false);
     }
+  };
+
+  const applyRunToDraft = (run: DeliveryRun) => {
+    if (!auth.can('delivery:update') || !run.id) return;
+    const liveLookup = new Map<string, { order: Order; item: OrderItem }>();
+    for (const ord of candidateOrders()) {
+      for (const it of ord.items || []) {
+        liveLookup.set(makeItemKey(ord, it), { order: ord, item: it });
+      }
+    }
+
+    const nextDraft = new Map<string, DraftItemSelection>();
+    for (const ri of run.items || []) {
+      const fallbackOrder: Order = {
+        id: ri.order_id || '',
+        order_number: ri.order_number || '',
+        ecatalog_number: ri.ecatalog_number || '',
+        tanggal: ri.tanggal || '',
+        customer: ri.customer || '',
+        area: ri.area || '',
+        items: [],
+      };
+      const fallbackItem: OrderItem = {
+        row_index: ri.row_index || 0,
+        order_number: ri.order_number || '',
+        nama_barang: ri.nama_barang,
+        satuan: ri.satuan || '',
+        jumlah: ri.jumlah || '',
+        belum_terkirim: ri.belum_terkirim || '',
+        status_order: ri.status_order || '',
+        status_barang: ri.status_barang || '',
+        keterangan: ri.keterangan || '',
+        catatan: ri.catatan || '',
+        tanggal_pengiriman: '',
+        lead_time_pengiriman: '',
+        jumlah_terkirim: '',
+      };
+      const key = ri.source_key || makeItemKey(fallbackOrder, fallbackItem);
+      const live = liveLookup.get(key);
+      nextDraft.set(key, {
+        order: live ? live.order : fallbackOrder,
+        item: live ? live.item : fallbackItem,
+        planned_qty: ri.planned_qty,
+        note: ri.note || '',
+      });
+    }
+
+    const rawDriver = (run.driver_name || '').trim();
+    const isUnassigned = !rawDriver || rawDriver === 'Unassigned' || rawDriver === t('deliveryFlow.unassigned');
+    batch(() => {
+      setEditingRunId(run.id!);
+      setDraftItems(nextDraft);
+      setRunTitle(run.title || '');
+      setRunNotes(run.notes || '');
+      setSelectedDriverId(run.driver_id && run.driver_id > 0 ? run.driver_id : null);
+      setDriverName(isUnassigned ? '' : rawDriver);
+      setDeliveryDate(run.delivery_date || getTodayStr());
+      setSelectedRunId(null);
+      setRunsDockPanel(null);
+      setOverwriteDraftTarget(null);
+      setPlannerError('');
+      setSearchParams({ tab: 'plan' });
+    });
+  };
+
+  const requestEditRunInPlan = (run: DeliveryRun) => {
+    if (!auth.can('delivery:update') || !run.id) return;
+    if (draftItems().size > 0 && editingRunId() !== run.id) {
+      setOverwriteDraftTarget(run);
+      return;
+    }
+    applyRunToDraft(run);
   };
   const resetDriverForm = () => {
     setDriverToEdit(null);
@@ -1213,7 +1312,7 @@ export const DeliveryFlow: Component = () => {
   };
 
   const openDraftInRuns = () => {
-    if (!auth.can('delivery:create')) return;
+    if (!canPlanDraft()) return;
     batch(() => {
       setDockFilterOpen(false);
       setSelectedRunId(null);
@@ -1381,14 +1480,17 @@ export const DeliveryFlow: Component = () => {
   };
 
   const confirmDeleteOrDiscard = async () => {
-    if (!auth.can(isDraft() ? 'delivery:create' : 'delivery:delete')) return;
+    if (!auth.can(isDraft() ? (editingRunId() ? 'delivery:update' : 'delivery:create') : 'delivery:delete')) return;
     if (isDraft()) {
+      const prevEditId = editingRunId();
       batch(() => {
         setDraftItems(new Map());
+        setEditingRunId(null);
         setRunTitle('');
         setRunNotes('');
         setSelectedDriverId(null);
         setDriverName('');
+        if (prevEditId) setSelectedRunId(prevEditId);
         setDeleteDialogOpen(false);
       });
       resetWorkspaceEditing();
@@ -1480,6 +1582,16 @@ export const DeliveryFlow: Component = () => {
               {t('status.pending')}
             </span>
           </label>
+
+          <label class="flex items-center gap-2.5 text-xs font-semibold cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={unassignedOnly()}
+              onChange={(e) => setUnassignedOnly(e.currentTarget.checked)}
+              class="size-4 rounded text-primary focus:ring-ring"
+            />
+            <span>{t('deliveryFlow.unassignedOnly')}</span>
+          </label>
         </CardContent>
       </Card>
 
@@ -1533,7 +1645,7 @@ export const DeliveryFlow: Component = () => {
                   <div class="flex items-center justify-between mt-1 text-[10px]">
                     <span class="text-muted-foreground tabular-nums">{t('deliveryFlow.ordersCount', { count: grp.orders.length })}</span>
                     <button
-                      disabled={!auth.can('delivery:create')}
+                      disabled={!canPlanDraft()}
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1582,7 +1694,7 @@ export const DeliveryFlow: Component = () => {
             <Button
               size="sm"
               onClick={openDraftInRuns}
-              disabled={!auth.can('delivery:create') || draftStats().totalItems === 0}
+              disabled={!canPlanDraft() || draftStats().totalItems === 0}
               class="w-full text-xs h-9 font-semibold gap-1.5"
             >
               <span>{t('deliveryFlow.setQuantitiesAndDispatch')}</span>
@@ -1610,7 +1722,7 @@ export const DeliveryFlow: Component = () => {
           <div class="flex items-center gap-2 min-w-0">
             <input
               type="checkbox"
-              disabled={!auth.can('delivery:create')}
+              disabled={!canPlanDraft()}
               checked={orderAllSelected()}
               onChange={() => toggleOrderSelection(props.order)}
               class="size-4 rounded text-primary shrink-0"
@@ -1639,7 +1751,7 @@ export const DeliveryFlow: Component = () => {
           <Button
             variant="outline"
             size="sm"
-            disabled={!auth.can('delivery:create')}
+            disabled={!canPlanDraft()}
             onClick={() => selectReadyInOrder(props.order)}
             class="text-[10px] h-6 px-2 gap-1 shrink-0"
           >
@@ -1676,7 +1788,7 @@ export const DeliveryFlow: Component = () => {
                     <td class="py-2.5 px-2.5 w-8 text-center" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
-                        disabled={!auth.can('delivery:create')}
+                        disabled={!canPlanDraft()}
                         checked={isSelected()}
                         onChange={() => toggleItemSelection(props.order, item)}
                         class="size-4 rounded text-primary focus:ring-ring cursor-pointer align-middle"
@@ -1777,13 +1889,26 @@ export const DeliveryFlow: Component = () => {
                 <span>{t('deliveryFlow.clientHold')}</span>
                 <Show when={includeClientHold()}><IconCheck class="size-3 text-status-pending" /></Show>
               </button>
+              <button
+                type="button"
+                onClick={() => setUnassignedOnly(!unassignedOnly())}
+                class={cn(
+                  'col-span-2 p-2 rounded-lg border text-left flex items-center justify-between',
+                  unassignedOnly()
+                    ? 'border-primary bg-primary/10 font-bold text-primary'
+                    : 'bg-muted/40 text-muted-foreground'
+                )}
+              >
+                <span>{t('deliveryFlow.unassignedOnly')}</span>
+                <Show when={unassignedOnly()}><IconCheck class="size-3 text-primary" /></Show>
+              </button>
             </div>
 
             {/* NTB Area Grid */}
             <div class="space-y-1">
               <div class="flex items-center justify-between text-xs">
                 <span class="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">{t('deliveryFlow.selectRegion')}</span>
-                <Show when={selectedAreaFilter() && auth.can('delivery:create')}>
+                <Show when={selectedAreaFilter() && canPlanDraft()}>
                   <button
                     type="button"
                     onClick={() => {
@@ -1839,7 +1964,7 @@ export const DeliveryFlow: Component = () => {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => { if (auth.can('delivery:create')) setDraftItems(new Map()); }}
+              onClick={() => { if (canPlanDraft()) setDraftItems(new Map()); }}
               class="h-6.5 px-2 text-[11px] text-destructive border-destructive/30 hover:bg-destructive/10 hover:text-destructive gap-1 rounded-lg"
             >
               <IconTrash class="size-3" />
@@ -1868,7 +1993,7 @@ export const DeliveryFlow: Component = () => {
           </Button>
           <Button
             size="sm"
-            disabled={!auth.can('delivery:create') || draftStats().totalItems === 0}
+            disabled={!canPlanDraft() || draftStats().totalItems === 0}
             onClick={openDraftInRuns}
             class="text-xs h-10 gap-1.5 rounded-xl font-semibold"
           >
@@ -2665,7 +2790,7 @@ export const DeliveryFlow: Component = () => {
               </Show>
 
               {/* Desktop Bulk Selection Bar (hidden on mobile, replaced by floating dock) */}
-              <Show when={!isMobile() && auth.can('delivery:create')}>
+              <Show when={!isMobile() && canPlanDraft()}>
                 <div class="df-bulk-segmented">
                   <div class="df-seg-metrics">
                     <span class="df-metric-chip">
@@ -2686,7 +2811,7 @@ export const DeliveryFlow: Component = () => {
                       type="button"
                       class="df-normal-btn df-normal-btn-select"
                       onClick={() => {
-                        if (!auth.can('delivery:create')) return;
+                        if (!canPlanDraft()) return;
                         const next = new Map(draftItems());
                         for (const ord of visibleOrders()) {
                           const readyItems = (ord.items || []).filter(
@@ -2729,12 +2854,39 @@ export const DeliveryFlow: Component = () => {
                       type="button"
                       class="df-normal-btn df-normal-btn-clear"
                       disabled={draftStats().totalItems === 0}
-                      onClick={() => { if (auth.can('delivery:create')) setDraftItems(new Map()); }}
+                      onClick={() => { if (canPlanDraft()) setDraftItems(new Map()); }}
                     >
                       <IconX class="size-3.5" />
                       <span>{t('deliveryFlow.clearSelection')}</span>
                     </button>
                   </div>
+                </div>
+              </Show>
+              <Show when={editingRunId()}>
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/10 px-3 py-2 text-xs">
+                  <span class="font-medium text-foreground">
+                    {t('deliveryFlow.editingRunBanner', { id: editingRunId() ?? '' })}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    class="h-7 px-2.5 text-xs shrink-0"
+                    onClick={() => {
+                      const prevEditId = editingRunId();
+                      batch(() => {
+                        setDraftItems(new Map());
+                        setEditingRunId(null);
+                        setRunTitle('');
+                        setRunNotes('');
+                        setSelectedDriverId(null);
+                        setDriverName('');
+                        if (prevEditId) setSelectedRunId(prevEditId);
+                      });
+                    }}
+                  >
+                    {t('deliveryFlow.cancelRunEdit')}
+                  </Button>
                 </div>
               </Show>
               <Show when={plannerError()}>
@@ -2781,7 +2933,7 @@ export const DeliveryFlow: Component = () => {
                               <div class="flex items-center gap-3">
                                 <input
                                   type="checkbox"
-                                  disabled={!auth.can('delivery:create')}
+                                  disabled={!canPlanDraft()}
                                   checked={orderAllSelected()}
                                   onChange={() => toggleOrderSelection(order)}
                                   class="size-4 rounded text-primary focus:ring-ring cursor-pointer"
@@ -2812,7 +2964,7 @@ export const DeliveryFlow: Component = () => {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                disabled={!auth.can('delivery:create')}
+                                disabled={!canPlanDraft()}
                                 onClick={() => selectReadyInOrder(order)}
                                 class="text-[11px] h-7 px-2.5 gap-1 self-end sm:self-auto"
                               >
@@ -2861,7 +3013,7 @@ export const DeliveryFlow: Component = () => {
                                           >
                                             <input
                                               type="checkbox"
-                                              disabled={!auth.can('delivery:create')}
+                                              disabled={!canPlanDraft()}
                                               checked={isSelected()}
                                               onChange={() => toggleItemSelection(order, item)}
                                               class="size-4 rounded text-primary focus:ring-ring cursor-pointer align-middle"
@@ -3199,7 +3351,11 @@ export const DeliveryFlow: Component = () => {
                           <p class="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
                             <Show
                               when={!isDraft() && pickedRun()}
-                              fallback={<span class="font-semibold">{t('deliveryFlow.draftBadge')}</span>}
+                              fallback={
+                                <span class="font-semibold">
+                                  {editingRunId() ? `#${editingRunId()} · ${t('deliveryFlow.draftBadge')}` : t('deliveryFlow.draftBadge')}
+                                </span>
+                              }
                             >
                               {(run) => (
                                 <>
@@ -3268,10 +3424,24 @@ export const DeliveryFlow: Component = () => {
                                     <span class="hidden sm:inline">{t('deliveryFlow.printStickers')}</span>
                                   </Button>
                                 </Show>
+                                <Show when={auth.can('delivery:update')}>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    class="h-9 lg:h-8 gap-1.5 text-xs"
+                                    title={t('deliveryFlow.editInPlanTitle')}
+                                    aria-label={t('deliveryFlow.editInPlan')}
+                                    onClick={() => requestEditRunInPlan(run())}
+                                  >
+                                    <IconListCheck class="size-3.5" aria-hidden="true" />
+                                    <span class="hidden sm:inline">{t('deliveryFlow.editInPlan')}</span>
+                                  </Button>
+                                </Show>
                               </>
                             )}
                           </Show>
-                          <Show when={auth.can(isDraft() ? 'delivery:create' : 'delivery:delete')}>
+                          <Show when={auth.can(isDraft() ? (editingRunId() ? 'delivery:update' : 'delivery:create') : 'delivery:delete')}>
                           <Button
                             type="button"
                             variant="ghost"
@@ -3516,7 +3686,7 @@ export const DeliveryFlow: Component = () => {
                           <Show when={isSavingRun()}>
                             <Spinner size="sm" />
                           </Show>
-                          <span>{t('deliveryFlow.saveRun')}</span>
+                          <span>{editingRunId() ? t('deliveryFlow.updateRun') : t('deliveryFlow.saveRun')}</span>
                         </Button>
                       </div>
                     </Show>
@@ -4203,7 +4373,7 @@ export const DeliveryFlow: Component = () => {
                       <Show when={isSavingRun()}>
                         <Spinner size="sm" />
                       </Show>
-                      <span>{t('deliveryFlow.saveRun')}</span>
+                      <span>{editingRunId() ? t('deliveryFlow.updateRun') : t('deliveryFlow.saveRun')}</span>
                     </Button>
                   </div>
                 </Show>
@@ -4310,6 +4480,30 @@ export const DeliveryFlow: Component = () => {
                 onClick={confirmDeleteOrDiscard}
               >
                 {isDraft() ? t('deliveryFlow.discardDraft') : t('common.delete')}
+              </Button>
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        {/* OVERWRITE DRAFT CONFIRMATION DIALOG */}
+        <AlertDialog open={Boolean(overwriteDraftTarget())} onOpenChange={(open) => { if (!open) setOverwriteDraftTarget(null); }}>
+          <AlertDialogContent>
+            <AlertDialogTitle>{t('deliveryFlow.overwriteDraftTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('deliveryFlow.overwriteDraftDesc', { id: overwriteDraftTarget()?.id ?? '' })}
+            </AlertDialogDescription>
+            <div class="flex justify-end gap-2 mt-4">
+              <Button variant="outline" size="sm" onClick={() => setOverwriteDraftTarget(null)}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  const target = overwriteDraftTarget();
+                  if (target) applyRunToDraft(target);
+                }}
+              >
+                {t('deliveryFlow.replaceDraftConfirm')}
               </Button>
             </div>
           </AlertDialogContent>
