@@ -43,6 +43,7 @@ import type {
 import { Tabs, TabsList, TabsTrigger } from '~/components/ui/tabs';
 import { useIsMobile } from '~/components/ui/sidebar';
 import { Badge } from '~/components/Badge';
+import { DataTable } from '~/components/DataTable';
 import { TableSkeleton } from '~/components/TableSkeleton';
 import { Spinner } from '~/components/Spinner';
 import { getDominantOrderStatus } from '~/utils/orderStatus';
@@ -50,13 +51,12 @@ import { cn } from '~/lib/utils';
 import { Button } from '~/components/ui/button';
 import { Card, CardHeader, CardTitle, CardContent } from '~/components/ui/card';
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '~/components/ui/dialog';
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from '~/components/ui/table';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -179,6 +179,7 @@ export const DeliveryFlow: Component = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = () => {
     if (searchParams.tab === 'runs' || searchParams.tab === 'configure') return 'runs';
+    if (searchParams.tab === 'roster' && auth.canAny('driver:read', 'driver:create')) return 'roster';
     return 'plan';
   };
   createEffect(
@@ -210,7 +211,6 @@ export const DeliveryFlow: Component = () => {
 
   const enabledFilterCount = createMemo(() => {
     let count = 0;
-    if (searchTerm().trim()) count++;
     if (readyInWarehouseOnly()) count++;
     if (includeClientHold()) count++;
     if (selectedAreaFilter()) count++;
@@ -247,15 +247,21 @@ export const DeliveryFlow: Component = () => {
   const [deleteDialogOpen, setDeleteDialogOpen] = createSignal(false);
   const [isDeletingRun, setIsDeletingRun] = createSignal(false);
   let runsDockTrigger: HTMLButtonElement | undefined;
+  let driverFormCardRef: HTMLDivElement | undefined;
   let runsItemSearchRef!: HTMLInputElement;
-  // Driver Management modal
-  const [showDriverModal, setShowDriverModal] = createSignal(false);
+  // Driver Roster tab state
   const [newDriverName, setNewDriverName] = createSignal('');
   const [newDriverPhone, setNewDriverPhone] = createSignal('');
   const [newDriverVehicle, setNewDriverVehicle] = createSignal('');
+  const [newDriverActive, setNewDriverActive] = createSignal(true);
   const [driverModalError, setDriverModalError] = createSignal('');
   const [isAddingDriver, setIsAddingDriver] = createSignal(false);
   const [driverToEdit, setDriverToEdit] = createSignal<DeliveryDriver | null>(null);
+  const [rosterSearch, setRosterSearch] = createSignal('');
+  const [rosterStatusFilter, setRosterStatusFilter] = createSignal<'all' | 'active' | 'inactive'>('all');
+  const [driverToDelete, setDriverToDelete] = createSignal<DeliveryDriver | null>(null);
+  const [isDeletingDriver, setIsDeletingDriver] = createSignal(false);
+  const [togglingDriverId, setTogglingDriverId] = createSignal<number | null>(null);
 
   // Active Run item map for informational badges
   const activeRunItemKeys = createMemo(() => {
@@ -281,7 +287,7 @@ export const DeliveryFlow: Component = () => {
   // Candidate Orders filtering
   const candidateOrders = createMemo(() => candidatesData()?.orders || []);
 
-  const isItemEligible = (item: OrderItem) => {
+  const isItemEligible = (item: OrderItem, order?: Order) => {
     const sOrder = (item.status_order || '').trim().toUpperCase();
 	if (([ORDER_STATUS.COMPLETE, 'COMPLETED', ORDER_STATUS.CANCELLED, ORDER_STATUS.CANCEL] as readonly string[]).includes(sOrder)) return false;
 
@@ -299,6 +305,12 @@ export const DeliveryFlow: Component = () => {
 
     const term = searchTerm().trim().toLowerCase();
     if (term) {
+      const matchOrderMeta = order
+        ? (order.customer || '').toLowerCase().includes(term) ||
+          (order.area || '').toLowerCase().includes(term) ||
+          (order.order_number || order.id || '').toLowerCase().includes(term)
+        : false;
+      if (matchOrderMeta) return true;
       const matchName = (item.nama_barang || '').toLowerCase().includes(term);
       const matchOrder = (item.order_number || '').toLowerCase().includes(term);
       const matchCatatan = (item.catatan || '').toLowerCase().includes(term);
@@ -367,17 +379,7 @@ export const DeliveryFlow: Component = () => {
     if (area) {
       orders = orders.filter((o) => (o.area?.trim() || 'Unassigned') === area);
     }
-    const term = searchTerm().trim().toLowerCase();
-    if (term) {
-      orders = orders.filter((o) => {
-        const matchCust = (o.customer || '').toLowerCase().includes(term);
-        const matchArea = (o.area || '').toLowerCase().includes(term);
-        const matchID = (o.order_number || o.id || '').toLowerCase().includes(term);
-        const matchItems = (o.items || []).some((it) => isItemEligible(it));
-        return matchCust || matchArea || matchID || matchItems;
-      });
-    }
-    const filtered = orders.filter((o) => (o.items || []).some((it) => isItemEligible(it)));
+    const filtered = orders.filter((o) => (o.items || []).some((it) => isItemEligible(it, o)));
     return [...filtered].sort((a, b) => {
       const dateA = parseDateValue(a.tanggal)?.getTime() ?? 0;
       const dateB = parseDateValue(b.tanggal)?.getTime() ?? 0;
@@ -413,7 +415,7 @@ export const DeliveryFlow: Component = () => {
   // Order-level select toggle
   const toggleOrderSelection = (order: Order) => {
     if (!auth.can('delivery:create')) return;
-    const eligible = (order.items || []).filter((it) => isItemEligible(it));
+    const eligible = (order.items || []).filter((it) => isItemEligible(it, order));
     const next = new Map(draftItems());
     const allSelected = eligible.every((it) => next.has(makeItemKey(order, it)));
 
@@ -442,7 +444,7 @@ export const DeliveryFlow: Component = () => {
   const selectReadyInOrder = (order: Order) => {
     if (!auth.can('delivery:create')) return;
     const readyItems = (order.items || []).filter(
-		(it) => isItemEligible(it) && (it.status_barang || '').trim().toUpperCase() === STOCK_STATUS.WAREHOUSE
+		(it) => isItemEligible(it, order) && (it.status_barang || '').trim().toUpperCase() === STOCK_STATUS.WAREHOUSE
     );
     const next = new Map(draftItems());
     for (const it of readyItems) {
@@ -467,7 +469,7 @@ export const DeliveryFlow: Component = () => {
     const next = new Map(draftItems());
     for (const ord of targetOrders) {
       const readyItems = (ord.items || []).filter(
-		(it) => isItemEligible(it) && (it.status_barang || '').trim().toUpperCase() === STOCK_STATUS.WAREHOUSE
+		(it) => isItemEligible(it, ord) && (it.status_barang || '').trim().toUpperCase() === STOCK_STATUS.WAREHOUSE
       );
       for (const it of readyItems) {
         const k = makeItemKey(ord, it);
@@ -738,6 +740,28 @@ export const DeliveryFlow: Component = () => {
       setIsSavingRun(false);
     }
   };
+  const resetDriverForm = () => {
+    setDriverToEdit(null);
+    setNewDriverName('');
+    setNewDriverPhone('');
+    setNewDriverVehicle('');
+    setNewDriverActive(true);
+    setDriverModalError('');
+  };
+
+  const startEditingDriver = (d: DeliveryDriver) => {
+    if (!auth.can('driver:update')) return;
+    setDriverModalError('');
+    setDriverToEdit(d);
+    setNewDriverName(d.name);
+    setNewDriverPhone(d.phone || '');
+    setNewDriverVehicle(d.vehicle || '');
+    if (isMobile()) {
+      driverFormCardRef?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    setNewDriverActive(d.active !== false);
+  };
+
   // Driver CRUD handlers
   const handleAddDriver = async (e: Event) => {
     e.preventDefault();
@@ -750,26 +774,24 @@ export const DeliveryFlow: Component = () => {
     }
     setIsAddingDriver(true);
     try {
-      if (driverToEdit() && driverToEdit()?.id) {
-        await updateDeliveryDriver(driverToEdit()!.id!, {
+      const editing = driverToEdit();
+      if (editing && editing.id) {
+        await updateDeliveryDriver(editing.id, {
           name,
           phone: newDriverPhone().trim(),
           vehicle: newDriverVehicle().trim(),
-          active: driverToEdit()!.active,
+          active: newDriverActive(),
         });
       } else {
         await createDeliveryDriver({
           name,
           phone: newDriverPhone().trim(),
           vehicle: newDriverVehicle().trim(),
-          active: true,
+          active: newDriverActive(),
         });
       }
       if (disposed) return;
-      setNewDriverName('');
-      setNewDriverPhone('');
-      setNewDriverVehicle('');
-      setDriverToEdit(null);
+      resetDriverForm();
       refetchDrivers();
     } catch (err: unknown) {
       setDriverModalError(err instanceof Error ? err.message : t('deliveryFlow.errSaveDriver'));
@@ -778,27 +800,93 @@ export const DeliveryFlow: Component = () => {
     }
   };
 
-  const handleDeleteDriverClick = async (id: number) => {
-    if (!auth.can('driver:delete')) return;
+  const handleToggleDriverActive = async (d: DeliveryDriver) => {
+    if (!auth.can('driver:update') || !d.id) return;
     setDriverModalError('');
+    setTogglingDriverId(d.id);
     try {
-      await deleteDeliveryDriver(id);
+      await updateDeliveryDriver(d.id, {
+        name: d.name,
+        phone: d.phone || '',
+        vehicle: d.vehicle || '',
+        active: d.active === false,
+      });
       if (disposed) return;
-      if (selectedDriverId() === id) {
-        setSelectedDriverId(null);
-        setDriverName('');
-      }
-      if (driverToEdit()?.id === id) {
-        setDriverToEdit(null);
-        setNewDriverName('');
-        setNewDriverPhone('');
-        setNewDriverVehicle('');
+      if (driverToEdit()?.id === d.id) {
+        setNewDriverActive(d.active === false);
+        setDriverToEdit({ ...d, active: d.active === false });
       }
       refetchDrivers();
     } catch (err: unknown) {
-      setDriverModalError(err instanceof Error ? err.message : t('deliveryFlow.errDeleteDriver'));
+      setDriverModalError(err instanceof Error ? err.message : t('deliveryFlow.errSaveDriver'));
+    } finally {
+      setTogglingDriverId(null);
     }
   };
+
+  const confirmDeleteDriver = async () => {
+    const target = driverToDelete();
+    if (!auth.can('driver:delete') || !target?.id) return;
+    setDriverModalError('');
+    setIsDeletingDriver(true);
+    try {
+      await deleteDeliveryDriver(target.id);
+      if (disposed) return;
+      if (selectedDriverId() === target.id) {
+        setSelectedDriverId(null);
+        setDriverName('');
+      }
+      if (driverToEdit()?.id === target.id) {
+        resetDriverForm();
+      }
+      setDriverToDelete(null);
+      refetchDrivers();
+    } catch (err: unknown) {
+      setDriverModalError(err instanceof Error ? err.message : t('deliveryFlow.errDeleteDriver'));
+    } finally {
+      setIsDeletingDriver(false);
+    }
+  };
+
+  const activeRunsCountByDriver = createMemo(() => {
+    const counts = new Map<number, number>();
+    for (const r of runsData()?.runs || []) {
+      if (!r.driver_id) continue;
+      const st = (r.status || '').toUpperCase();
+      if (st === DELIVERY_RUN_STATUS.COMPLETED) continue;
+      counts.set(r.driver_id, (counts.get(r.driver_id) || 0) + 1);
+    }
+    return counts;
+  });
+
+  const rosterCounts = createMemo(() => {
+    const all = driversData()?.drivers || [];
+    let active = 0;
+    let inactive = 0;
+    for (const d of all) {
+      if (d.active === false) inactive++;
+      else active++;
+    }
+    return { total: all.length, active, inactive };
+  });
+
+  const filteredDrivers = createMemo(() => {
+    let list = driversData()?.drivers || [];
+    const status = rosterStatusFilter();
+    if (status === 'active') list = list.filter((d) => d.active !== false);
+    else if (status === 'inactive') list = list.filter((d) => d.active === false);
+    const q = rosterSearch().trim().toLowerCase();
+    if (q) {
+      list = list.filter((d) =>
+        `${d.name || ''} ${d.phone || ''} ${d.vehicle || ''}`.toLowerCase().includes(q)
+      );
+    }
+    return [...list].sort((a, b) => {
+      const activeCmp = Number(b.active !== false) - Number(a.active !== false);
+      if (activeCmp !== 0) return activeCmp;
+      return (a.name || '').localeCompare(b.name || '');
+    });
+  });
 
   // Driver reassignment on active runs
   const handleReassignDriver = async (runId: number, driverIdStr: string) => {
@@ -1508,7 +1596,7 @@ export const DeliveryFlow: Component = () => {
 
   // Canonical Mobile Order Card with Design-System Micro-Pills & Product Unit
   const OrderCard = (props: { order: Order; index: number }) => {
-    const eligibleItems = () => (props.order.items || []).filter((it) => isItemEligible(it));
+    const eligibleItems = () => (props.order.items || []).filter((it) => isItemEligible(it, props.order));
     const orderAllSelected = () =>
       eligibleItems().length > 0 &&
       eligibleItems().every((it) => draftItems().has(makeItemKey(props.order, it)));
@@ -1659,28 +1747,6 @@ export const DeliveryFlow: Component = () => {
               >
                 <IconX class="size-3" />
               </button>
-            </div>
-
-            {/* Search Text Filter */}
-            <div class="relative w-full">
-              <IconSearch class="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
-              <input
-                type="text"
-                placeholder={t('deliveryFlow.searchOrdersPlaceholder')}
-                value={searchTerm()}
-                onInput={(e) => setSearchTerm(e.currentTarget.value)}
-                class="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
-              />
-              <Show when={searchTerm()}>
-                <button
-                  type="button"
-                  onClick={() => setSearchTerm('')}
-                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  title={t('deliveryFlow.clearSearch')}
-                >
-                  <IconX class="size-3" />
-                </button>
-              </Show>
             </div>
 
             {/* Quick Readiness Toggles */}
@@ -2026,7 +2092,16 @@ export const DeliveryFlow: Component = () => {
         <section class="min-w-0 space-y-2" aria-label={t('deliveryFlow.driverWorkload')}>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-xs font-bold uppercase tracking-wider text-muted-foreground">{t('deliveryFlow.driverWorkload')}</h3>
-            <Button type="button" variant="outline" size="sm" class="h-8 lg:h-7 px-2 text-xs gap-1" onClick={() => setShowDriverModal(true)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 lg:h-7 px-2 text-xs gap-1"
+              onClick={() => {
+                setSearchParams({ tab: 'roster' });
+                setRunsDockPanel(null);
+              }}
+            >
               <IconUsers class="size-3.5" aria-hidden="true" />
               <span>{t(auth.can('driver:read') ? 'deliveryFlow.roster' : 'deliveryFlow.addDriver')}</span>
             </Button>
@@ -2454,14 +2529,19 @@ export const DeliveryFlow: Component = () => {
               </span>
             </Show>
           </TabsTrigger>
+          <Show when={auth.canAny('driver:read', 'driver:create')}>
+            <TabsTrigger value="roster" class="gap-2 text-xs h-8">
+              <IconUsers class="size-4" />
+              <span>{t(auth.can('driver:read') ? 'deliveryFlow.roster' : 'deliveryFlow.addDriver')}</span>
+              <Show when={auth.can('driver:read') && rosterCounts().total > 0}>
+                <span class="inline-flex items-center justify-center h-[18px] min-w-5 px-1.5 text-[10px] leading-none font-bold rounded bg-muted text-muted-foreground tabular-nums">
+                  {rosterCounts().active}
+                </span>
+              </Show>
+            </TabsTrigger>
+          </Show>
         </TabsList>
       </Tabs>
-      <Show when={auth.canAny('driver:read', 'driver:create') && (activeTab() === 'plan' || !canEditWorkspace() || (!isDraft() && !pickedRun()))}>
-        <Button type="button" variant="outline" size="sm" class="gap-1 no-print" onClick={() => setShowDriverModal(true)}>
-          <IconUsers class="size-3.5" aria-hidden="true" />
-          {t(auth.can('driver:read') ? 'deliveryFlow.roster' : 'deliveryFlow.addDriver')}
-        </Button>
-      </Show>
         {/* TAB 1: PLAN DELIVERY (Orders Main Content + Floating Right Sidebar) */}
         <Show when={activeTab() === 'plan'}>
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -2526,43 +2606,60 @@ export const DeliveryFlow: Component = () => {
                 }
               >
                 {/* Mobile Compact Toolbar */}
-                <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card">
-                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                    <span class="text-xs font-bold text-foreground truncate">{t('deliveryFlow.candidateOrders')}</span>
-                    <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold">
-                      {visibleOrders().length}
-                    </span>
-                    <Show when={selectedAreaFilter()}>
-                      <span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary font-medium">
-                        <span class="truncate max-w-[80px]">{formatAreaLabel(selectedAreaFilter() ?? '')}</span>
-                        <button type="button" onClick={() => setSelectedAreaFilter(null)}>
-                          <IconX class="size-2.5" />
-                        </button>
+                <div class="flex flex-col gap-2 p-2.5 rounded-lg border bg-card">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <span class="text-xs font-bold text-foreground truncate">{t('deliveryFlow.candidateOrders')}</span>
+                      <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold">
+                        {visibleOrders().length}
                       </span>
-                    </Show>
-                    <Show when={searchTerm()}>
-                      <span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">
-                        <span class="truncate max-w-[80px]">"{searchTerm()}"</span>
-                        <button type="button" onClick={() => setSearchTerm('')}>
-                          <IconX class="size-2.5" />
-                        </button>
-                      </span>
-                    </Show>
+                      <Show when={selectedAreaFilter()}>
+                        <span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary font-medium">
+                          <span class="truncate max-w-[100px]">{formatAreaLabel(selectedAreaFilter() ?? '')}</span>
+                          <button type="button" onClick={() => setSelectedAreaFilter(null)}>
+                            <IconX class="size-2.5" />
+                          </button>
+                        </span>
+                      </Show>
+                    </div>
+
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          refetchCandidates();
+                          refetchRuns();
+                        }}
+                        class="h-7 w-7 p-0 shrink-0"
+                        title={t('deliveryFlow.refreshOrders')}
+                      >
+                        <IconRefresh class="size-3" />
+                      </Button>
+                    </div>
                   </div>
 
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        refetchCandidates();
-                        refetchRuns();
-                      }}
-                      class="h-7 w-7 p-0 shrink-0"
-                      title={t('deliveryFlow.refreshOrders')}
-                    >
-                      <IconRefresh class="size-3" />
-                    </Button>
+                  <div class="relative w-full">
+                    <IconSearch aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
+                    <input
+                      type="search"
+                      aria-label={t('deliveryFlow.searchOrdersPlaceholder')}
+                      placeholder={t('deliveryFlow.searchOrdersPlaceholder')}
+                      value={searchTerm()}
+                      onInput={(e) => setSearchTerm(e.currentTarget.value)}
+                      class="w-full h-9 pl-8 pr-8 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring [&::-webkit-search-cancel-button]:hidden"
+                    />
+                    <Show when={searchTerm()}>
+                      <button
+                        type="button"
+                        onClick={() => setSearchTerm('')}
+                        class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        aria-label={t('deliveryFlow.clearSearch')}
+                        title={t('deliveryFlow.clearSearch')}
+                      >
+                        <IconX class="size-3.5" aria-hidden="true" />
+                      </button>
+                    </Show>
                   </div>
                 </div>
               </Show>
@@ -2594,7 +2691,7 @@ export const DeliveryFlow: Component = () => {
                         for (const ord of visibleOrders()) {
                           const readyItems = (ord.items || []).filter(
                             (it) =>
-                              isItemEligible(it) &&
+                              isItemEligible(it, ord) &&
 								(it.status_barang || '').trim().toUpperCase() === STOCK_STATUS.WAREHOUSE
                           );
                           for (const it of readyItems) {
@@ -2621,7 +2718,7 @@ export const DeliveryFlow: Component = () => {
                             acc +
                             (ord.items || []).filter(
                               (it) =>
-                                isItemEligible(it) &&
+                                isItemEligible(it, ord) &&
 								(it.status_barang || '').trim().toUpperCase() === STOCK_STATUS.WAREHOUSE
                             ).length,
                           0
@@ -2670,7 +2767,7 @@ export const DeliveryFlow: Component = () => {
                       <div class="space-y-4">
                     <For each={visibleOrders()}>
                       {(order, index) => {
-                        const eligibleItems = () => (order.items || []).filter((it) => isItemEligible(it));
+                        const eligibleItems = () => (order.items || []).filter((it) => isItemEligible(it, order));
                         const orderAllSelected = () =>
                           eligibleItems().length > 0 &&
                           eligibleItems().every((it) => draftItems().has(makeItemKey(order, it)));
@@ -2956,8 +3053,56 @@ export const DeliveryFlow: Component = () => {
                   }
                 >
                   {/* Mobile Compact Toolbar */}
-                  <div class="flex items-center gap-2 p-2.5 rounded-lg border bg-card">
-                    <div class="relative flex-1 min-w-0">
+                  <div class="flex flex-col gap-2 p-2.5 rounded-lg border bg-card">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="text-xs font-bold text-foreground truncate">{t('deliveryFlow.runItemsHeading')}</span>
+                        <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold tabular-nums shrink-0">
+                          {t('deliveryFlow.linesCount', {
+                            visible: visibleWorkspaceItems().length,
+                            total: activeWorkspaceItems().length,
+                          })}
+                        </span>
+                      </div>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <Show when={!isDraft() && pickedRun() && auth.can('delivery:update')}>
+                          <Button
+                            type="button"
+                            variant={runsEditAll() ? 'secondary' : 'outline'}
+                            size="sm"
+                            class="h-7 px-2 text-xs gap-1 shrink-0"
+                            aria-pressed={runsEditAll()}
+                            onClick={() => { if (canEditWorkspace()) setRunsEditAll((editing) => !editing); }}
+                          >
+                            <Show
+                              when={runsEditAll()}
+                              fallback={<IconPencil class="size-3" aria-hidden="true" />}
+                            >
+                              <IconCheck class="size-3" aria-hidden="true" />
+                            </Show>
+                            <span>
+                              {runsEditAll() ? t('deliveryFlow.doneEditing') : t('deliveryFlow.editQty')}
+                            </span>
+                          </Button>
+                        </Show>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            refetchRuns();
+                            refetchCandidates();
+                          }}
+                          class="h-7 w-7 p-0 shrink-0"
+                          aria-label={t('common.refresh')}
+                          title={t('common.refresh')}
+                        >
+                          <IconRefresh class="size-3" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div class="relative w-full">
                       <IconSearch aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
                       <input
                         ref={runsItemSearchRef}
@@ -2967,7 +3112,7 @@ export const DeliveryFlow: Component = () => {
                         value={runsItemQuery()}
                         disabled={!isDraft() && !pickedRun()}
                         onInput={(e) => setRunsItemQuery(e.currentTarget.value)}
-                        class="h-8 w-full pl-8 pr-7 text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring [&::-webkit-search-cancel-button]:hidden disabled:opacity-50"
+                        class="w-full h-9 pl-8 pr-8 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring [&::-webkit-search-cancel-button]:hidden disabled:opacity-50"
                       />
                       <Show when={runsItemQuery()}>
                         <button
@@ -2976,48 +3121,14 @@ export const DeliveryFlow: Component = () => {
                             setRunsItemQuery('');
                             runsItemSearchRef.focus();
                           }}
-                          class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                          class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                           aria-label={t('deliveryFlow.clearSearch')}
                           title={t('deliveryFlow.clearSearch')}
                         >
-                          <IconX class="size-3" aria-hidden="true" />
+                          <IconX class="size-3.5" aria-hidden="true" />
                         </button>
                       </Show>
                     </div>
-                    <Show when={!isDraft() && pickedRun() && auth.can('delivery:update')}>
-                      <Button
-                        type="button"
-                        variant={runsEditAll() ? 'secondary' : 'outline'}
-                        size="sm"
-                        class="h-8 px-2.5 text-xs gap-1 shrink-0"
-                        aria-pressed={runsEditAll()}
-                        onClick={() => { if (canEditWorkspace()) setRunsEditAll((editing) => !editing); }}
-                      >
-                        <Show
-                          when={runsEditAll()}
-                          fallback={<IconPencil class="size-3.5" aria-hidden="true" />}
-                        >
-                          <IconCheck class="size-3.5" aria-hidden="true" />
-                        </Show>
-                        <span>
-                          {runsEditAll() ? t('deliveryFlow.doneEditing') : t('deliveryFlow.editQty')}
-                        </span>
-                      </Button>
-                    </Show>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        refetchRuns();
-                        refetchCandidates();
-                      }}
-                      class="h-8 w-8 p-0 shrink-0"
-                      aria-label={t('common.refresh')}
-                      title={t('common.refresh')}
-                    >
-                      <IconRefresh class="size-3.5" aria-hidden="true" />
-                    </Button>
                   </div>
                 </Show>
 
@@ -3499,6 +3610,473 @@ export const DeliveryFlow: Component = () => {
           </Show>
         </Show>
 
+        {/* TAB 3: DRIVER ROSTER */}
+        <Show when={activeTab() === 'roster' && auth.canAny('driver:read', 'driver:create')}>
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start no-print">
+            {/* Left: Driver Directory (matches tab=plan & tab=runs main column) */}
+            <Show when={auth.can('driver:read')}>
+              <div
+                class={cn(
+                  'space-y-4 min-w-0',
+                  auth.can(driverToEdit() ? 'driver:update' : 'driver:create') ? 'lg:col-span-8' : 'lg:col-span-12'
+                )}
+              >
+                {/* Main Content Sub-Header Toolbar (matches tab=plan & tab=runs) */}
+                <Show
+                  when={isMobile()}
+                  fallback={
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg border bg-card">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="text-sm font-bold text-foreground">{t('deliveryFlow.manageDrivers')}</span>
+                        <span class="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold tabular-nums">
+                          {filteredDrivers().length}
+                        </span>
+                      </div>
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <div class="relative w-full sm:w-64">
+                          <IconSearch aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
+                          <input
+                            type="search"
+                            aria-label={t('deliveryFlow.rosterSearchPlaceholder')}
+                            placeholder={t('deliveryFlow.rosterSearchPlaceholder')}
+                            value={rosterSearch()}
+                            onInput={(e) => setRosterSearch(e.currentTarget.value)}
+                            class="w-full pl-8 pr-7 py-1 text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring [&::-webkit-search-cancel-button]:hidden"
+                          />
+                          <Show when={rosterSearch()}>
+                            <button
+                              type="button"
+                              onClick={() => setRosterSearch('')}
+                              class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                              aria-label={t('deliveryFlow.clearSearch')}
+                            >
+                              <IconX class="size-3" aria-hidden="true" />
+                            </button>
+                          </Show>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => refetchDrivers()}
+                          class="text-xs h-7 px-2 shrink-0"
+                          title={t('deliveryFlow.refreshOrders')}
+                        >
+                          <IconRefresh class="size-3" />
+                        </Button>
+                      </div>
+                    </div>
+                  }
+                >
+                  <div class="flex flex-col gap-2 p-2.5 rounded-lg border bg-card">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="text-xs font-bold text-foreground truncate">{t('deliveryFlow.manageDrivers')}</span>
+                        <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold tabular-nums">
+                          {filteredDrivers().length}
+                        </span>
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => refetchDrivers()}
+                        class="h-7 w-7 p-0 shrink-0"
+                        title={t('deliveryFlow.refreshOrders')}
+                      >
+                        <IconRefresh class="size-3" />
+                      </Button>
+                    </div>
+                    <div class="relative w-full">
+                      <IconSearch aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
+                      <input
+                        type="search"
+                        aria-label={t('deliveryFlow.rosterSearchPlaceholder')}
+                        placeholder={t('deliveryFlow.rosterSearchPlaceholder')}
+                        value={rosterSearch()}
+                        onInput={(e) => setRosterSearch(e.currentTarget.value)}
+                        class="w-full h-9 pl-8 pr-8 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring [&::-webkit-search-cancel-button]:hidden"
+                      />
+                      <Show when={rosterSearch()}>
+                        <button
+                          type="button"
+                          onClick={() => setRosterSearch('')}
+                          class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                          aria-label={t('deliveryFlow.clearSearch')}
+                        >
+                          <IconX class="size-3.5" aria-hidden="true" />
+                        </button>
+                      </Show>
+                    </div>
+                  </div>
+                </Show>
+
+                {/* Status Filter Bar */}
+                <div class="df-bulk-segmented">
+                  <div class="df-btn-row" role="group" aria-label={t('deliveryFlow.driverColStatus')}>
+                    <button
+                      type="button"
+                      aria-pressed={rosterStatusFilter() === 'all'}
+                      onClick={() => setRosterStatusFilter('all')}
+                      class="df-normal-btn"
+                    >
+                      <span>{t('deliveryFlow.rosterFilterAll')}</span>
+                      <span class="df-btn-badge">{rosterCounts().total}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={rosterStatusFilter() === 'active'}
+                      onClick={() => setRosterStatusFilter('active')}
+                      class="df-normal-btn"
+                    >
+                      <span>{t('deliveryFlow.rosterFilterActive')}</span>
+                      <span class="df-btn-badge">{rosterCounts().active}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={rosterStatusFilter() === 'inactive'}
+                      onClick={() => setRosterStatusFilter('inactive')}
+                      class="df-normal-btn"
+                    >
+                      <span>{t('deliveryFlow.rosterFilterInactive')}</span>
+                      <span class="df-btn-badge">{rosterCounts().inactive}</span>
+                    </button>
+                  </div>
+                </div>
+                <Show
+                  when={!driversData.loading}
+                  fallback={<TableSkeleton rows={4} columns={5} />}
+                >
+                  <Show
+                    when={filteredDrivers().length > 0}
+                    fallback={
+                      <div class="p-12 text-center border rounded-lg bg-card">
+                        <IconUsers class="size-10 mx-auto text-muted-foreground mb-2.5" />
+                        <p class="text-xs text-muted-foreground">
+                          {rosterCounts().total === 0 ? t('deliveryFlow.noActiveDrivers') : t('deliveryFlow.noDriversFound')}
+                        </p>
+                      </div>
+                    }
+                  >
+                    {/* Desktop Table */}
+                    <div class="hidden md:block">
+                      <DataTable>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>{t('deliveryFlow.driverColName')}</TableHead>
+                            <TableHead>{t('deliveryFlow.driverColPhone')}</TableHead>
+                            <TableHead>{t('deliveryFlow.driverColVehicle')}</TableHead>
+                            <TableHead>{t('deliveryFlow.driverColActiveRuns')}</TableHead>
+                            <TableHead>{t('deliveryFlow.driverColStatus')}</TableHead>
+                            <Show when={auth.canAny('driver:update', 'driver:delete')}>
+                              <TableHead class="text-right">{t('deliveryFlow.driverColActions')}</TableHead>
+                            </Show>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          <For each={filteredDrivers()}>
+                            {(d) => {
+                              const runCount = () => (d.id ? activeRunsCountByDriver().get(d.id) || 0 : 0);
+                              const isEditingThis = () => driverToEdit()?.id === d.id;
+                              const isActive = () => d.active !== false;
+                              return (
+                                <TableRow class={cn(isEditingThis() && 'bg-primary/5')}>
+                                  <TableCell class="font-medium">
+                                    <div class="flex items-center gap-2">
+                                      <IconUser class="size-3.5 text-muted-foreground shrink-0" />
+                                      <span>{d.name}</span>
+                                    </div>
+                                  </TableCell>
+                                  <TableCell class="text-muted-foreground tabular-nums">
+                                    <Show when={d.phone?.trim()} fallback="-">
+                                      <a href={`tel:${d.phone!.trim()}`} class="hover:text-foreground hover:underline">
+                                        {d.phone}
+                                      </a>
+                                    </Show>
+                                  </TableCell>
+                                  <TableCell class="text-muted-foreground">
+                                    <Show when={d.vehicle?.trim()} fallback="-">
+                                      <span class="inline-flex items-center gap-1">
+                                        <IconTruck class="size-3.5 shrink-0" />
+                                        <span>{d.vehicle}</span>
+                                      </span>
+                                    </Show>
+                                  </TableCell>
+                                  <TableCell class="tabular-nums">
+                                    <Show when={runCount() > 0} fallback={<span class="text-muted-foreground">0</span>}>
+                                      <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-primary/10 text-primary">
+                                        {runCount()}
+                                      </span>
+                                    </Show>
+                                  </TableCell>
+                                  <TableCell>
+                                    <Show
+                                      when={auth.can('driver:update')}
+                                      fallback={
+                                        <span
+                                          class={cn(
+                                            'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium',
+                                            isActive()
+                                              ? 'bg-status-selesai/15 text-status-selesai'
+                                              : 'bg-muted text-muted-foreground'
+                                          )}
+                                        >
+                                          {isActive() ? t('deliveryFlow.driverStatusActive') : t('deliveryFlow.driverStatusInactive')}
+                                        </span>
+                                      }
+                                    >
+                                      <button
+                                        type="button"
+                                        disabled={togglingDriverId() === d.id}
+                                        onClick={() => handleToggleDriverActive(d)}
+                                        class={cn(
+                                          'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-opacity hover:opacity-80 disabled:opacity-50',
+                                          isActive()
+                                            ? 'bg-status-selesai/15 text-status-selesai'
+                                            : 'bg-muted text-muted-foreground'
+                                        )}
+                                      >
+                                        <span>{isActive() ? t('deliveryFlow.driverStatusActive') : t('deliveryFlow.driverStatusInactive')}</span>
+                                      </button>
+                                    </Show>
+                                  </TableCell>
+                                  <Show when={auth.canAny('driver:update', 'driver:delete')}>
+                                    <TableCell class="text-right">
+                                      <div class="inline-flex items-center justify-end gap-1">
+                                        <Show when={auth.can('driver:update')}>
+                                          <Button
+                                            type="button"
+                                            variant={isEditingThis() ? 'secondary' : 'ghost'}
+                                            size="sm"
+                                            class="h-7 w-7 p-0"
+                                            aria-label={t('common.edit')}
+                                            onClick={() => startEditingDriver(d)}
+                                          >
+                                            <IconPencil class="size-3.5" />
+                                          </Button>
+                                        </Show>
+                                        <Show when={auth.can('driver:delete')}>
+                                          <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="sm"
+                                            class="h-7 w-7 p-0 text-destructive hover:text-destructive"
+                                            aria-label={t('common.delete')}
+                                            onClick={() => setDriverToDelete(d)}
+                                          >
+                                            <IconTrash class="size-3.5" />
+                                          </Button>
+                                        </Show>
+                                      </div>
+                                    </TableCell>
+                                  </Show>
+                                </TableRow>
+                              );
+                            }}
+                          </For>
+                        </TableBody>
+                      </DataTable>
+                    </div>
+
+                    {/* Mobile Card List */}
+                    <div class="grid grid-cols-1 gap-2.5 md:hidden">
+                      <For each={filteredDrivers()}>
+                        {(d) => {
+                          const runCount = () => (d.id ? activeRunsCountByDriver().get(d.id) || 0 : 0);
+                          const isEditingThis = () => driverToEdit()?.id === d.id;
+                          const isActive = () => d.active !== false;
+                          return (
+                            <div
+                              class={cn(
+                                'rounded-xl border bg-card p-3 space-y-2.5 shadow-xs',
+                                isEditingThis() && 'border-primary ring-1 ring-primary/30'
+                              )}
+                            >
+                              <div class="flex items-start justify-between gap-2">
+                                <div class="min-w-0">
+                                  <div class="font-semibold text-sm text-foreground truncate">{d.name}</div>
+                                  <div class="text-xs text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                    <Show when={d.vehicle?.trim()}>
+                                      <span class="inline-flex items-center gap-1">
+                                        <IconTruck class="size-3 shrink-0" />
+                                        <span>{d.vehicle}</span>
+                                      </span>
+                                    </Show>
+                                    <Show when={d.phone?.trim()}>
+                                      <a href={`tel:${d.phone!.trim()}`} class="tabular-nums hover:underline">
+                                        {d.phone}
+                                      </a>
+                                    </Show>
+                                  </div>
+                                </div>
+                                <Show
+                                  when={auth.can('driver:update')}
+                                  fallback={
+                                    <span
+                                      class={cn(
+                                        'shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium',
+                                        isActive()
+                                          ? 'bg-status-selesai/15 text-status-selesai'
+                                          : 'bg-muted text-muted-foreground'
+                                      )}
+                                    >
+                                      {isActive() ? t('deliveryFlow.driverStatusActive') : t('deliveryFlow.driverStatusInactive')}
+                                    </span>
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={togglingDriverId() === d.id}
+                                    onClick={() => handleToggleDriverActive(d)}
+                                    class={cn(
+                                      'shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium disabled:opacity-50',
+                                      isActive()
+                                        ? 'bg-status-selesai/15 text-status-selesai'
+                                        : 'bg-muted text-muted-foreground'
+                                    )}
+                                  >
+                                    {isActive() ? t('deliveryFlow.driverStatusActive') : t('deliveryFlow.driverStatusInactive')}
+                                  </button>
+                                </Show>
+                              </div>
+
+                              <div class="flex items-center justify-between gap-2 pt-2 border-t text-xs">
+                                <span class="text-muted-foreground tabular-nums">
+                                  {t('deliveryFlow.driverColActiveRuns')}: <strong class="text-foreground">{runCount()}</strong>
+                                </span>
+                                <Show when={auth.canAny('driver:update', 'driver:delete')}>
+                                  <div class="flex items-center gap-1">
+                                    <Show when={auth.can('driver:update')}>
+                                      <Button
+                                        type="button"
+                                        variant={isEditingThis() ? 'secondary' : 'outline'}
+                                        size="sm"
+                                        class="h-7 px-2 text-xs gap-1"
+                                        onClick={() => startEditingDriver(d)}
+                                      >
+                                        <IconPencil class="size-3" />
+                                        <span>{t('common.edit')}</span>
+                                      </Button>
+                                    </Show>
+                                    <Show when={auth.can('driver:delete')}>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        class="h-7 w-7 p-0 text-destructive hover:text-destructive"
+                                        aria-label={t('common.delete')}
+                                        onClick={() => setDriverToDelete(d)}
+                                      >
+                                        <IconTrash class="size-3" />
+                                      </Button>
+                                    </Show>
+                                  </div>
+                                </Show>
+                              </div>
+                            </div>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+                </Show>
+              </div>
+            </Show>
+            {/* Right Sidebar: Driver Add / Edit Form Card (matches tab=plan & tab=runs sidebar) */}
+            <Show when={auth.can(driverToEdit() ? 'driver:update' : 'driver:create')}>
+              <div
+                ref={driverFormCardRef}
+                class={cn(
+                  'space-y-4',
+                  auth.can('driver:read') ? 'lg:col-span-4 lg:sticky lg:top-4' : 'lg:col-span-12 max-w-md'
+                )}
+              >
+                <Card class="border-border bg-card shadow-sm">
+                  <CardHeader class="p-4 pb-3">
+                    <div class="flex items-center justify-between gap-2">
+                      <div>
+                        <CardTitle class="text-sm font-bold flex items-center gap-2">
+                          <IconUsers class="size-4 text-primary" />
+                          <span>{driverToEdit() ? t('deliveryFlow.editDriverTitle') : t('deliveryFlow.addDriver')}</span>
+                        </CardTitle>
+                        <p class="text-xs text-muted-foreground mt-0.5">{t('deliveryFlow.manageDriversDesc')}</p>
+                      </div>
+                      <Show when={driverToEdit()}>
+                        <Button type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" onClick={resetDriverForm}>
+                          <IconX class="size-3.5" />
+                        </Button>
+                      </Show>
+                    </div>
+                  </CardHeader>
+                  <CardContent class="p-4 pt-0">
+                    <Show when={driverModalError()}>
+                      <div role="alert" class="mb-3 p-2.5 rounded-md bg-destructive/15 border border-destructive/30 text-xs text-destructive flex items-center gap-2">
+                        <IconAlertTriangle class="size-3.5 shrink-0" />
+                        <span>{driverModalError()}</span>
+                      </div>
+                    </Show>
+                    <form onSubmit={handleAddDriver} class="space-y-3">
+                      <div class="space-y-1">
+                        <label class="text-xs font-medium text-foreground">{t('deliveryFlow.driverNameLabel')} *</label>
+                        <input
+                          type="text"
+                          placeholder={t('deliveryFlow.driverNamePlaceholder')}
+                          value={newDriverName()}
+                          onInput={(e) => setNewDriverName(e.currentTarget.value)}
+                          class="w-full h-9 px-2.5 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+                        />
+                      </div>
+                      <div class="space-y-1">
+                        <label class="text-xs font-medium text-foreground">{t('deliveryFlow.driverPhoneLabel')}</label>
+                        <input
+                          type="text"
+                          placeholder={t('deliveryFlow.phonePlaceholder')}
+                          value={newDriverPhone()}
+                          onInput={(e) => setNewDriverPhone(e.currentTarget.value)}
+                          class="w-full h-9 px-2.5 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+                        />
+                      </div>
+                      <div class="space-y-1">
+                        <label class="text-xs font-medium text-foreground">{t('deliveryFlow.driverVehicleLabel')}</label>
+                        <input
+                          type="text"
+                          placeholder={t('deliveryFlow.vehiclePlaceholder')}
+                          value={newDriverVehicle()}
+                          onInput={(e) => setNewDriverVehicle(e.currentTarget.value)}
+                          class="w-full h-9 px-2.5 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+                        />
+                      </div>
+                      <label class="flex items-start gap-2.5 p-2.5 rounded-md border bg-muted/30 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={newDriverActive()}
+                          onChange={(e) => setNewDriverActive(e.currentTarget.checked)}
+                          class="mt-0.5 size-4 rounded text-primary"
+                        />
+                        <span class="min-w-0">
+                          <span class="block text-xs font-medium text-foreground">{t('deliveryFlow.driverActiveLabel')}</span>
+                          <span class="block text-[11px] text-muted-foreground">{t('deliveryFlow.driverInactiveHint')}</span>
+                        </span>
+                      </label>
+                      <div class="flex items-center justify-end gap-2 pt-1">
+                        <Show when={driverToEdit()}>
+                          <Button type="button" variant="outline" size="sm" onClick={resetDriverForm} class="h-8 text-xs">
+                            {t('common.cancel')}
+                          </Button>
+                        </Show>
+                        <Button type="submit" size="sm" disabled={isAddingDriver()} class="h-8 text-xs gap-1.5">
+                          <Show when={isAddingDriver()} fallback={<IconCheck class="size-3.5" />}>
+                            <Spinner class="size-3.5" />
+                          </Show>
+                          <span>{driverToEdit() ? t('common.save') : t('deliveryFlow.addDriver')}</span>
+                        </Button>
+                      </div>
+                    </form>
+                  </CardContent>
+                </Card>
+              </div>
+            </Show>
+          </div>
+        </Show>
+
         {/* Mobile Floating Bottom Bar for Runs & Dispatch (Mockup 1) */}
         <Portal>
           <Show when={activeTab() === 'runs'}>
@@ -3689,103 +4267,28 @@ export const DeliveryFlow: Component = () => {
             </div>
           </Show>
         </Portal>
-        {/* DRIVERS ROSTER MODAL */}
-        <Dialog open={showDriverModal()} onOpenChange={setShowDriverModal}>
-          <DialogContent class="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>{t('deliveryFlow.manageDrivers')}</DialogTitle>
-              <DialogDescription>{t('deliveryFlow.manageDriversDesc')}</DialogDescription>
-            </DialogHeader>
-
-            <Show when={driverModalError()}>
-              <div role="alert" class="p-2 rounded bg-destructive/15 text-xs text-destructive">{driverModalError()}</div>
-            </Show>
-            <Show when={auth.can(driverToEdit() ? 'driver:update' : 'driver:create')}>
-            <form onSubmit={handleAddDriver} class="space-y-3 pt-2">
-
-              <div class="space-y-2">
-                <input
-                  type="text"
-                  placeholder={t('deliveryFlow.driverNamePlaceholder')}
-                  value={newDriverName()}
-                  onInput={(e) => setNewDriverName(e.currentTarget.value)}
-                  class="w-full text-xs py-1.5 px-2 rounded border bg-background"
-                />
-                <input
-                  type="text"
-                  placeholder={t('deliveryFlow.phonePlaceholder')}
-                  value={newDriverPhone()}
-                  onInput={(e) => setNewDriverPhone(e.currentTarget.value)}
-                  class="w-full text-xs py-1.5 px-2 rounded border bg-background"
-                />
-                <input
-                  type="text"
-                  placeholder={t('deliveryFlow.vehiclePlaceholder')}
-                  value={newDriverVehicle()}
-                  onInput={(e) => setNewDriverVehicle(e.currentTarget.value)}
-                  class="w-full text-xs py-1.5 px-2 rounded border bg-background"
-                />
-              </div>
-
-              <div class="flex justify-end gap-2">
-                <Show when={driverToEdit()}>
-                  <Button type="button" variant="outline" size="sm" onClick={() => { setDriverToEdit(null); setNewDriverName(''); setNewDriverPhone(''); setNewDriverVehicle(''); }}>
-                    {t('common.cancel')}
-                  </Button>
-                </Show>
-                <Button type="submit" size="sm" disabled={isAddingDriver()} class="text-xs">
-                  <span>{driverToEdit() ? t('common.save') : t('deliveryFlow.addDriver')}</span>
-                </Button>
-              </div>
-            </form>
-            </Show>
-
-            <Show when={auth.can('driver:read')}>
-            <div class="border rounded mt-3 max-h-48 overflow-y-auto">
-              <table class="w-full text-left text-xs">
-                <tbody>
-                  <For each={driversData()?.drivers || []}>
-                    {(d) => (
-                      <tr class="border-b hover:bg-muted/50 transition-colors">
-                        <td class="p-2 font-medium">{d.name}</td>
-                        <td class="p-2 text-muted-foreground">{d.vehicle || '-'}</td>
-                        <td class="p-2 text-right">
-                          <Show when={auth.can('driver:update')}>
-                            <button type="button" class="p-1 hover:opacity-80" aria-label={t('common.edit')} onClick={() => {
-                              if (!auth.can('driver:update')) return;
-                              setDriverToEdit(d);
-                              setNewDriverName(d.name);
-                              setNewDriverPhone(d.phone || '');
-                              setNewDriverVehicle(d.vehicle || '');
-                            }}>
-                              <IconPencil class="size-3.5" />
-                            </button>
-                          </Show>
-                          <Show when={auth.can('driver:delete')}>
-                          <button
-                            type="button"
-                            onClick={() => d.id && handleDeleteDriverClick(d.id)}
-                            class="text-destructive p-1 hover:opacity-80"
-                          >
-                            <IconTrash class="size-3.5" />
-                          </button>
-                          </Show>
-                        </td>
-                      </tr>
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </div>
-            </Show>
-
-            <DialogFooter class="pt-2">
-              <Button variant="outline" size="sm" onClick={() => setShowDriverModal(false)}>
-                {t('common.close')}
+        {/* DELETE DRIVER ALERT DIALOG */}
+        <AlertDialog open={Boolean(driverToDelete())} onOpenChange={(open) => { if (!open) setDriverToDelete(null); }}>
+          <AlertDialogContent>
+            <AlertDialogTitle>{t('deliveryFlow.deleteDriverTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('deliveryFlow.deleteDriverConfirmDesc', { name: driverToDelete()?.name || '' })}
+            </AlertDialogDescription>
+            <div class="flex justify-end gap-2 mt-4">
+              <Button variant="outline" size="sm" onClick={() => setDriverToDelete(null)}>
+                {t('common.cancel')}
               </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={isDeletingDriver()}
+                onClick={confirmDeleteDriver}
+              >
+                {t('common.delete')}
+              </Button>
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {/* DELETE RUN / DISCARD DRAFT ALERT DIALOG */}
         <AlertDialog open={deleteDialogOpen()} onOpenChange={setDeleteDialogOpen}>
