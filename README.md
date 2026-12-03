@@ -2,7 +2,7 @@
 
 Automated order ingestion, normalization, and visualization system.
 
-`warehouse-parser` ingests semi-structured, human-maintained order tracking spreadsheets (from Google Sheets API v4 or fallback CSV files) where operators omit repeated cells, group multi-part shipments into freeform text strings, and use regional abbreviations. It normalizes records, extracts e-catalog identifiers, resolves customer spelling aliases, maintains an atomic mirror in an embedded SQLite database, and serves data through a type-safe REST API with Server-Sent Events (SSE) and an interactive SolidJS dashboard.
+`warehouse-parser` ingests semi-structured, human-maintained order tracking spreadsheets (from Google Sheets API v4 or fallback CSV files) where operators omit repeated cells, group multi-part shipments into freeform text strings, and use regional abbreviations. It normalizes records, extracts e-catalog identifiers, resolves customer spelling aliases, maintains an atomic SQLite or PostgreSQL mirror, and serves data through a type-safe REST API with Server-Sent Events (SSE) and an interactive SolidJS dashboard.
 
 ---
 
@@ -21,8 +21,10 @@ Automated order ingestion, normalization, and visualization system.
   - Contextual inline alias assignment retained in Customer View (`/customers`).
   - Versioned JSON document export and atomic parse-verified JSON import (`mode=merge` or `mode=replace`).
   - Standard JSON schema: `{"version": 1, "aliases": [{"alias": "Alias", "canonical": "Canonical", "area": "Area"}]}` (`area` is optional and defaults to `""`).
-- **Embedded SQLite Mirror**:
-  - Pure Go SQLite driver (`modernc.org/sqlite`, `CGO_ENABLED=0`) with Write-Ahead Logging (WAL).
+- **SQLite / PostgreSQL Mirror**:
+  - SQLite is the default using pure Go `modernc.org/sqlite` with WAL; PostgreSQL is opt-in using `pgx`. Both use the same storage layer and business queries.
+  - Schema versions are tracked with Goose. A fresh or unversioned SQLite database is adopted on first server startup; later upgrades require the server stopped and `warehouse-server db up`. Inspect without changing the database using `warehouse-server db status`; `warehouse-server db down <target-version>` refuses targets below baseline 1. Back up the stopped database together with its WAL before migration; the baseline cannot reconstruct pre-versioned data.
+  - Schema version 2 adds a derived delivery date sort key; downgrading to version 1 removes only that key and its auxiliary indexes, preserving shipment dates and quantities. Upgrade again to reconstruct it.
   - Atomic transactions via `SyncMirror()` (cleans and recreates order state without data tearing).
 
 - **Background Synchronization Worker**:
@@ -158,7 +160,7 @@ Automated order ingestion, normalization, and visualization system.
                                      |
                                      v
 +------------------------------------+------------------------------------+
-| pkg/storage: SQLite Mirror Engine (modernc.org/sqlite, CGO-free WAL)   |
+| pkg/storage: SQLite / PostgreSQL Mirror Engine                           |
 | - SyncMirror(): Atomic transaction (DELETE + batch INSERT)              |
 | - User management, customer aliases, and historical sync logs           |
 +------------------------------------+------------------------------------+
@@ -219,6 +221,8 @@ sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
 | :--- | :--- | :--- |
 | `SERVER_PORT` / `PORT` | `8080` | HTTP daemon listening port. |
 | `DB_PATH` | `data/warehouse.db` | SQLite database file location. |
+| `DB_DRIVER` | `sqlite` | Database engine: `sqlite` or `postgres`. |
+| `DATABASE_URL` | empty | PostgreSQL connection URL; required for `postgres`, must be empty for `sqlite`. Not exposed through the API. |
 | `SYNC_INTERVAL` | `15m` | Background polling interval (`15m`, `1h`, `30s`). |
 | `SYNC_WORK_HOURS_START` | `08:00` | Sync window start time (`HH:MM`, 24-hour). |
 | `SYNC_WORK_HOURS_END` | `17:00` | Sync window end time (`HH:MM`, 24-hour). |
@@ -253,6 +257,22 @@ sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
 
 ## Deployment & Setup
 
+### Database engines and schema upgrades
+
+SQLite remains the default; `DB_PATH` applies only to SQLite. PostgreSQL is opt-in: set `DB_DRIVER=postgres` and `DATABASE_URL` to a `postgres://` or `postgresql://` URL with the required TLS options. Use a dedicated empty schema selected by the connection's `search_path`; initialize it with `warehouse-server db up` before starting the server. The application rejects nonempty unversioned PostgreSQL schemas and does not create a SQLite fallback when PostgreSQL is selected.
+
+Changing engines selects a different database: it does **not** copy data, and switching back does not replay writes. Back up the source and target independently. Stop the server and other writers before running one operator migration at a time:
+
+```bash
+warehouse-server db status
+warehouse-server db up
+warehouse-server db down 1
+```
+
+`status` is read-only; `up` applies pending versions; `down` targets a version no lower than the protected baseline 1. A versioned database must match the binary before serving; use `db up` for an older schema or a matching binary for a newer one. Each migration commits its schema, data, and version together; earlier versions remain committed if a later migration fails. Downgrading schema does not restore discarded data or reconstruct the pre-versioned SQLite schema. For recovery restore a verified stopped-database/WAL-aware backup with its matching binary.
+
+PostgreSQL application writes serialize with transaction advisory lock `417672133`; external SQL writers must acquire the same lock for coordinated writes. This does not provide worker leadership: do not assume only one instance will run background synchronization. PostgreSQL contract tests use disposable per-test schemas when `WAREHOUSE_TEST_POSTGRES_URL` is set; CI supplies PostgreSQL 17.
+
 ### Upgrading an Existing Authenticated Installation
 
 1. Stop the old service and any other process writing to its SQLite database. Back up with the SQLite backup mechanism, or copy the stopped database together with its WAL if present. Keep the corresponding pre-upgrade binary.
@@ -277,6 +297,8 @@ docker compose up -d
 # 3. View logs
 docker compose logs -f
 ```
+
+`warehouse-migrate` runs `warehouse-server db up` against the configured database (`sqlite` by default, or `DB_DRIVER=postgres` + `DATABASE_URL`) and exits before `warehouse-server` starts. For upgrades on existing production data, stop `warehouse-server` and back up the database before deploying.
 
 Access the application at `http://localhost:8080`.
 
@@ -407,6 +429,8 @@ Business endpoints are under `/api/v1`. A slash-separated pair of methods and ca
 `GET /api/v1/search` searches only categories covered by `order:read`, `item:read`, or `customer:read`. Explicit forbidden categories return 403; an all-category request still returns empty arrays and zero counts for excluded categories.
 
 `POST /api/v1/admin/roles` and `PUT /api/v1/admin/roles/{id}` accept `{name, description, permissions}`. Supply `[]` to clear grants; `*` and unknown grants are not assignable. Role metadata and grants save atomically; roles with assignees cannot be deleted. User assignments accept `{role_id: number}` using IDs from the user directory (the approval target is the built-in `user`, ID 2). Role IDs are not reused after deletion. The list returns allowed target actions and assignable role IDs/names without requiring `role:read`.
+
+The intermediate SQLite role-ID upgrade rebuilds parent and child tables in one transaction without disabling foreign keys, preserving assignments, grants, and any stored role-ID high-water mark.
 
 The role management workspace at `/admin/roles` (`role:read`) uses a route-first, multi-page editor (`/admin/roles/:id` for role overview and `/admin/roles/:id/:surface` for each Warehouse Parser workspace surface). Administrators can switch or clone roles, inspect which sidebar pages a role unlocks via live visibility banners, apply delegation-safe bulk `Read`/`Full`/`None` actions per surface, resolve missing prerequisite grants (`item:export`, `alias:export`, `logger_device:write`) in one click, review elevated/destructive permissions, and save or delete roles atomically. Switching between surfaces for the same role preserves unsaved edits while switching roles guards against accidental loss.
 

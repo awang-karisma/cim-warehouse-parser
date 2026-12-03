@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -284,6 +289,52 @@ func TestEndToEndSmoke_AccurateAndSpreadsheet(t *testing.T) {
 			t.Fatalf("expected 404 for missing asset, got %d", resp.StatusCode)
 		}
 	})
+}
+
+func TestBackendOrderHTTPSmoke(t *testing.T) {
+	for _, driver := range []storage.Driver{storage.SQLite, storage.Postgres} {
+		t.Run(string(driver), func(t *testing.T) {
+			ctx := context.Background()
+			opts := storage.Options{Driver: driver, Path: filepath.Join(t.TempDir(), "smoke.db")}
+			if driver == storage.Postgres {
+				dsn := os.Getenv("WAREHOUSE_TEST_POSTGRES_URL")
+				if dsn == "" { t.Skip("WAREHOUSE_TEST_POSTGRES_URL not set") }
+				admin, err := sql.Open("pgx", dsn)
+				if err != nil { t.Fatal(err) }
+				var token [8]byte
+				if _, err := rand.Read(token[:]); err != nil { t.Fatal(err) }
+				schema := "warehouse_smoke_" + hex.EncodeToString(token[:])
+				if _, err := admin.ExecContext(ctx, `CREATE SCHEMA "`+schema+`"`); err != nil { t.Fatal(err) }
+				t.Cleanup(func() { if _, err := admin.ExecContext(ctx, `DROP SCHEMA "`+schema+`" CASCADE`); err != nil { t.Error(err) }; _ = admin.Close() })
+				u, err := url.Parse(dsn)
+				if err != nil { t.Fatal(err) }
+				q := u.Query(); q.Set("search_path", schema); u.RawQuery = q.Encode()
+				opts.DSN = u.String()
+				if _, _, err := storage.RunMigration(ctx, opts, "up", 0); err != nil { t.Fatal(err) }
+			}
+			store, err := storage.Open(ctx, opts)
+			if err != nil { t.Fatal(err) }
+			defer store.Close()
+			day := model.ParseDate("2026-01-02")
+			item := model.NormalizedItem{RowIndex: 1, OrderID: "SMOKE-1", Tanggal: day, Customer: "Smoke Clinic", NamaBarang: "Needles", Jumlah: "4"}
+			order := model.Order{ID: "SMOKE-1", Tanggal: day, Customer: "Smoke Clinic", Items: []model.OrderItem{{RowIndex: 1, NamaBarang: "Needles", Jumlah: "4"}}}
+			if err := store.SyncMirror(ctx, []model.NormalizedItem{item}, []model.Order{order}); err != nil { t.Fatal(err) }
+			cfg := config.DefaultConfig()
+			cfg.GoogleClientID = ""
+			w, err := worker.New(cfg.WorkerConfig(), store, worker.FetcherFunc(func(context.Context, map[string]model.CustomerAlias) ([]model.NormalizedItem, []model.Order, error) { return nil, nil, nil }))
+			if err != nil { t.Fatal(err) }
+			app := api.New(api.Config{Store: store, Worker: w, AppConfig: &cfg}).App()
+			req, err := http.NewRequest("GET", "/api/v1/orders", nil)
+			if err != nil { t.Fatal(err) }
+			resp, err := app.Test(req)
+			if err != nil { t.Fatal(err) }
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK { t.Fatalf("orders HTTP status: %d", resp.StatusCode) }
+			var body struct { Orders []model.Order `json:"orders"` }
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil { t.Fatal(err) }
+			if len(body.Orders) != 1 || body.Orders[0].ID != "SMOKE-1" || len(body.Orders[0].Items) != 1 || body.Orders[0].Items[0].NamaBarang != "Needles" { t.Fatalf("orders response: %+v", body.Orders) }
+		})
+	}
 }
 
 func min(a, b int) int {

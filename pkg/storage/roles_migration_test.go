@@ -147,7 +147,8 @@ func TestRoleIDUpgradePreservesAssignmentsAndGrants(t *testing.T) {
 	CREATE TABLE users ` + usersSchema + `;
 	INSERT INTO roles (id, name, is_system) VALUES (1,'guest',1),(2,'user',1),(3,'admin',1),(7,'Picker',0);
 	INSERT INTO role_permissions VALUES (7,'delivery:pick');
-	INSERT INTO users (email, role_id) VALUES ('picker@example.test', 7);`)
+	INSERT INTO users (email, role_id) VALUES ('picker@example.test', 7);
+	INSERT INTO sqlite_sequence (name, seq) VALUES ('roles', 70);`)
 	_ = db.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +171,7 @@ func TestRoleIDUpgradePreservesAssignmentsAndGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	role, err := s.CreateRole(ctx, local, RoleInput{Name: "Picker", Permissions: []string{}})
-	if err != nil || role.ID <= 7 {
-		t.Fatalf("replacement must have a higher ID: %+v (%v)", role, err)
+	if err != nil || role.ID <= 70 {
+		t.Fatalf("replacement must exceed the previous high-water mark: %+v (%v)", role, err)
 	}
 }

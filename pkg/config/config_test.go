@@ -1,7 +1,9 @@
 package config_test
 
 import (
+	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +13,7 @@ import (
 func TestDefaultConfig(t *testing.T) {
 	// Clear any environment variables that might interfere
 	envKeys := []string{
-		"SERVER_PORT", "PORT", "DB_PATH", "SYNC_INTERVAL",
+		"SERVER_PORT", "PORT", "DB_PATH", "DB_DRIVER", "DATABASE_URL", "SYNC_INTERVAL",
 		"SYNC_WORK_HOURS_START", "SYNC_WORK_HOURS_END", "SYNC_TIMEZONE",
 		"SPREADSHEET_ID", "SHEET_NAME", "GOOGLE_APPLICATION_CREDENTIALS",
 		"GOOGLE_API_KEY", "CSV_FALLBACK_PATH", "SYNC_BYPASS_WORK_HOURS_ON_FIRST_SYNC",
@@ -358,4 +360,30 @@ func TestPostHogConfig(t *testing.T) {
 			t.Errorf("expected error for invalid POSTHOG_HOST when API key is set")
 		}
 	})
+}
+
+func TestDatabaseConfiguration(t *testing.T) {
+	const secret = "sentinel-database-password"
+	t.Setenv("JWT_SECRET", "dummy")
+	for _, tc := range []struct { driver, url string; valid bool }{
+		{"sqlite", "", true},
+		{"sqlite", "postgres://user:" + secret + "@localhost/db", false},
+		{"postgres", "", false},
+		{"postgres", "https://user:" + secret + "@localhost/db", false},
+		{"postgres", "postgres://user:" + secret + "@localhost/db", true},
+		{"unknown", "", false},
+	} {
+		t.Run(tc.driver+"-"+strings.Split(tc.url, ":")[0], func(t *testing.T) {
+			t.Setenv("DB_DRIVER", tc.driver)
+			t.Setenv("DATABASE_URL", tc.url)
+			cfg, err := config.Load()
+			if (err == nil) != tc.valid { t.Fatalf("config validity: %v", err) }
+			if err != nil && strings.Contains(err.Error(), secret) { t.Fatal("error leaked database password") }
+			if cfg != nil {
+				encoded, err := json.Marshal(cfg)
+				if err != nil { t.Fatal(err) }
+				if strings.Contains(string(encoded), secret) { t.Fatal("JSON leaked database password") }
+			}
+		})
+	}
 }

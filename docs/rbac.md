@@ -80,7 +80,9 @@ CREATE INDEX idx_users_role_id ON users(role_id);
 
 - **Non-reusable role IDs**: `roles.id` uses `AUTOINCREMENT` so a deleted role ID is never reused by a new role (preventing stale saves/assignments from hitting a different role).
 - **Persistence guarantees**: `SyncMirror()` and `ClearData()` preserve `users`, `roles`, and `role_permissions`.
-- **Legacy migration**: `migrateUserRoles()` atomically upgrades legacy `users.role` string columns to `role_id`, repairing missing `locale` columns if needed. Legacy roles normalizing via `LOWER(TRIM(role))` to `user`, `admin`, or `superadmin` become `user` (ID `2`, zero grants); all other values become `guest` (ID `1`). Subsequent startups never demote users or reseed grants.
+- **Legacy migration**: The Goose SQLite baseline calls `migrateUserRolesTx()` within its migration transaction, upgrading legacy `users.role` string columns to `role_id` and repairing missing `locale` columns if needed. Legacy roles normalizing via `LOWER(TRIM(role))` to `user`, `admin`, or `superadmin` become `user` (ID `2`, zero grants); all other values become `guest` (ID `1`). Subsequent startups never demote users or reseed grants.
+- **Intermediate role-ID upgrade**: Rebuilds roles, users, and grants within one transaction without disabling foreign keys. It verifies child foreign keys and preserves any existing role-ID sequence high-water mark.
+- **PostgreSQL**: The v1 baseline creates equivalent roles, assignments, and grants in a dedicated empty schema. Runtime administrative writes acquire transaction advisory lock `417672133` before reading actor authority; read-only directory transactions use repeatable-read snapshots. External writers must acquire the same lock to coordinate with the application. No SQLite role data is copied when selecting PostgreSQL.
 
 ### Built-In, Virtual & Custom Roles
 

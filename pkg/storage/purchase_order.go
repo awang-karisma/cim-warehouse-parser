@@ -11,7 +11,7 @@ import (
 
 // SyncPurchaseOrders atomically replaces all stored purchase order items.
 func (s *Storage) SyncPurchaseOrders(ctx context.Context, items []model.PurchaseOrderItem) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin purchase order sync transaction: %w", err)
 	}
@@ -85,11 +85,11 @@ func purchaseOrderSortSQL(sortField, direction string) string {
 	dir := normalizedSortDirection(direction)
 	switch strings.ToLower(strings.TrimSpace(sortField)) {
 	case "pemasok":
-		return fmt.Sprintf("LOWER(pemasok) %s, tanggal DESC, row_index ASC", dir)
+		return fmt.Sprintf("wh_lower(pemasok) %s, tanggal DESC, row_index ASC", dir)
 	case "nama_barang":
-		return fmt.Sprintf("LOWER(nama_barang) %s, tanggal DESC, row_index ASC", dir)
+		return fmt.Sprintf("wh_lower(nama_barang) %s, tanggal DESC, row_index ASC", dir)
 	case "status_order":
-		return fmt.Sprintf("LOWER(status_order) %s, tanggal DESC, row_index ASC", dir)
+		return fmt.Sprintf("wh_lower(status_order) %s, tanggal DESC, row_index ASC", dir)
 	default:
 		return fmt.Sprintf("tanggal %s, row_index ASC", dir)
 	}
@@ -102,14 +102,14 @@ func (s *Storage) GetPurchaseOrderItems(ctx context.Context, filter model.Purcha
 	var args []any
 
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		like := "%" + strings.ToLower(q) + "%"
+		like := escapeLike("%" + strings.ToLower(q) + "%")
 		conditions = append(conditions, `(
-			LOWER(nama_barang) LIKE ? OR
-			LOWER(pemasok) LIKE ? OR
-			LOWER(kode_barang) LIKE ? OR
-			LOWER(nie) LIKE ? OR
-			LOWER(keterangan) LIKE ? OR
-			LOWER(catatan) LIKE ?
+			wh_lower(nama_barang) LIKE wh_lower(?) ESCAPE '^' OR
+			wh_lower(pemasok) LIKE wh_lower(?) ESCAPE '^' OR
+			wh_lower(kode_barang) LIKE wh_lower(?) ESCAPE '^' OR
+			wh_lower(nie) LIKE wh_lower(?) ESCAPE '^' OR
+			wh_lower(keterangan) LIKE wh_lower(?) ESCAPE '^' OR
+			wh_lower(catatan) LIKE wh_lower(?) ESCAPE '^'
 		)`)
 		args = append(args, like, like, like, like, like, like)
 	}
@@ -123,7 +123,7 @@ func (s *Storage) GetPurchaseOrderItems(ctx context.Context, filter model.Purcha
 		if status == "__EMPTY__" || strings.EqualFold(status, "DIPESAN") || strings.EqualFold(status, "REQUESTED") || strings.EqualFold(status, "DIMINTA") {
 			conditions = append(conditions, `status_order = ''`)
 		} else {
-			conditions = append(conditions, `LOWER(status_order) = LOWER(?)`)
+			conditions = append(conditions, `wh_lower(status_order) = wh_lower(?)`)
 			args = append(args, status)
 		}
 	}
@@ -132,7 +132,7 @@ func (s *Storage) GetPurchaseOrderItems(ctx context.Context, filter model.Purcha
 	case "stock":
 		conditions = append(conditions, `is_stock = 1`)
 	case "client":
-		conditions = append(conditions, `keterangan != '' AND UPPER(TRIM(keterangan)) NOT IN ('STOK', 'STOCK')`)
+		conditions = append(conditions, `keterangan != '' AND wh_upper(TRIM(keterangan)) NOT IN ('STOK', 'STOCK')`)
 	}
 
 	if from := strings.TrimSpace(filter.From); from != "" {
@@ -232,10 +232,10 @@ func (s *Storage) GetPurchaseOrderItems(ctx context.Context, filter model.Purcha
 		SELECT
 			COUNT(*),
 			COALESCE(SUM(CASE WHEN is_stock = 1 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN keterangan != '' AND UPPER(TRIM(keterangan)) NOT IN ('STOK', 'STOCK') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN keterangan != '' AND wh_upper(TRIM(keterangan)) NOT IN ('STOK', 'STOCK') THEN 1 ELSE 0 END), 0),
 			COUNT(DISTINCT CASE WHEN TRIM(pemasok) != '' THEN TRIM(pemasok) END),
-			COALESCE(SUM(CASE WHEN UPPER(TRIM(status_order)) NOT IN ('SELESAI', 'DONE', 'COMPLETED', 'FINISHED', 'CANCEL', 'BATAL', 'CANCELLED') THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN UPPER(TRIM(status_order)) IN ('SELESAI', 'DONE', 'COMPLETED', 'FINISHED') THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN wh_upper(TRIM(status_order)) NOT IN ('SELESAI', 'DONE', 'COMPLETED', 'FINISHED', 'CANCEL', 'BATAL', 'CANCELLED') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN wh_upper(TRIM(status_order)) IN ('SELESAI', 'DONE', 'COMPLETED', 'FINISHED') THEN 1 ELSE 0 END), 0)
 		FROM purchase_order_items
 	`).Scan(&stats.Total, &stats.StockItems, &stats.ClientItems, &stats.SuppliersCount, &stats.PendingItems, &stats.FinishedItems); err != nil {
 		return nil, fmt.Errorf("failed to compute purchase order stats: %w", err)
@@ -244,10 +244,9 @@ func (s *Storage) GetPurchaseOrderItems(ctx context.Context, filter model.Purcha
 	// Distinct non-empty suppliers (sorted)
 	suppliers := []string{}
 	supRows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT TRIM(pemasok) AS s
-		FROM purchase_order_items
-		WHERE TRIM(pemasok) != ''
-		ORDER BY LOWER(s) ASC
+		SELECT s FROM (SELECT DISTINCT TRIM(pemasok) AS s
+		FROM purchase_order_items WHERE TRIM(pemasok) != '') suppliers
+		ORDER BY wh_lower(s) ASC
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query purchase order suppliers: %w", err)
@@ -264,10 +263,9 @@ func (s *Storage) GetPurchaseOrderItems(ctx context.Context, filter model.Purcha
 	// Distinct non-empty statuses (sorted)
 	statuses := []string{}
 	stRows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT TRIM(status_order) AS st
-		FROM purchase_order_items
-		WHERE TRIM(status_order) != ''
-		ORDER BY LOWER(st) ASC
+		SELECT st FROM (SELECT DISTINCT TRIM(status_order) AS st
+		FROM purchase_order_items WHERE TRIM(status_order) != '') statuses
+		ORDER BY wh_lower(st) ASC
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query purchase order statuses: %w", err)

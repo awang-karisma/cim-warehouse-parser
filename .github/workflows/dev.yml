@@ -14,6 +14,20 @@ jobs:
   dev-build:
     name: Build & Test (dev)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: warehouse_test
+          POSTGRES_USER: warehouse_test
+          POSTGRES_PASSWORD: warehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U warehouse_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,6 +56,8 @@ jobs:
           check-latest: true
 
       - name: Run tests
+        env:
+          WAREHOUSE_TEST_POSTGRES_URL: postgres://warehouse_test:warehouse_test@127.0.0.1:5432/warehouse_test?sslmode=disable
         run: go test ./...
 
       - name: Build binaries

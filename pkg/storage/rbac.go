@@ -7,10 +7,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 var (
@@ -88,7 +87,7 @@ func scanUserAccess(rows *sql.Rows) ([]model.Principal, error) {
 }
 
 func currentUser(ctx context.Context, q accessQuery, email string) (*model.Principal, error) {
-	rows, err := q.QueryContext(ctx, userAccessQuery+` WHERE u.email = ? COLLATE NOCASE ORDER BY rp.permission`, strings.TrimSpace(email))
+	rows, err := q.QueryContext(ctx, userAccessQuery+` WHERE wh_lower(u.email) = wh_lower(?) ORDER BY rp.permission`, strings.TrimSpace(email))
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +122,7 @@ func (s *Storage) ResolvePrincipal(ctx context.Context, access AccessContext) (*
 	return resolvePrincipal(ctx, s.db, access)
 }
 
-func requireActor(ctx context.Context, tx *sql.Tx, access AccessContext, grants ...model.Permission) (*model.Principal, error) {
+func requireActor(ctx context.Context, tx *queryTx, access AccessContext, grants ...model.Permission) (*model.Principal, error) {
 	actor, err := resolvePrincipal(ctx, tx, access)
 	if err != nil {
 		return nil, err
@@ -210,7 +209,7 @@ func roleActions(actor *model.Principal, role model.Role) model.RoleActions {
 }
 
 func (s *Storage) GetRoles(ctx context.Context, access AccessContext) ([]model.Role, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.beginRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +218,7 @@ func (s *Storage) GetRoles(ctx context.Context, access AccessContext) ([]model.R
 	if err != nil {
 		return nil, err
 	}
-	roles, err := selectRoles(ctx, tx, roleAccessQuery+` ORDER BY r.is_system DESC, r.name COLLATE NOCASE, r.id, rp.permission`)
+	roles, err := selectRoles(ctx, tx, roleAccessQuery+` ORDER BY r.is_system DESC, wh_lower(r.name), r.id, rp.permission`)
 	if err != nil {
 		return nil, err
 	}
@@ -256,14 +255,13 @@ func normalizeRole(input RoleInput) (model.Role, error) {
 }
 
 func roleNameError(err error) error {
-	var sqliteErr *sqlite.Error
-	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: role name already exists", ErrConflict)
 	}
 	return err
 }
 
-func setRolePermissions(ctx context.Context, tx *sql.Tx, role model.Role) error {
+func setRolePermissions(ctx context.Context, tx *queryTx, role model.Role) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM role_permissions WHERE role_id = ?`, role.ID); err != nil {
 		return err
 	}
@@ -283,14 +281,13 @@ func setRolePermissions(ctx context.Context, tx *sql.Tx, role model.Role) error 
 	return nil
 }
 
-// Administration writes acquire the SQLite writer lock before authorizing, so
-// actor grants and the mutation are evaluated in the same serialized transaction.
+// Administration writes authorize after acquiring the application writer lock.
 func (s *Storage) CreateRole(ctx context.Context, access AccessContext, input RoleInput) (*model.Role, error) {
 	role, err := normalizeRole(input)
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -302,13 +299,9 @@ func (s *Storage) CreateRole(ctx context.Context, access AccessContext, input Ro
 	if !coversRole(actor, 0, role.Permissions) {
 		return nil, ErrForbidden
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO roles (name, description, is_system) VALUES (?, ?, 0)`, role.Name, role.Description)
+	err = tx.QueryRowContext(ctx, `INSERT INTO roles (name, description, is_system) VALUES (?, ?, 0) RETURNING id`, role.Name, role.Description).Scan(&role.ID)
 	if err != nil {
 		return nil, roleNameError(err)
-	}
-	role.ID, err = res.LastInsertId()
-	if err != nil {
-		return nil, err
 	}
 	if err := setRolePermissions(ctx, tx, role); err != nil {
 		return nil, err
@@ -325,7 +318,7 @@ func (s *Storage) UpdateRole(ctx context.Context, access AccessContext, id int64
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +352,7 @@ func (s *Storage) UpdateRole(ctx context.Context, access AccessContext, id int64
 }
 
 func (s *Storage) DeleteRole(ctx context.Context, access AccessContext, id int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -379,7 +372,7 @@ func (s *Storage) DeleteRole(ctx context.Context, access AccessContext, id int64
 		return fmt.Errorf("%w: protected system role", ErrConflict)
 	}
 	var assigned bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE role_id = ?)`, id).Scan(&assigned); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS(SELECT 1 FROM users WHERE role_id = ?) THEN 1 ELSE 0 END`, id).Scan(&assigned); err != nil {
 		return err
 	}
 	if assigned {
@@ -400,7 +393,7 @@ func canAssignRole(actor, target *model.Principal, role model.Role) bool {
 }
 
 func (s *Storage) GetUserDirectory(ctx context.Context, access AccessContext) (*UserDirectory, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.beginRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +405,7 @@ func (s *Storage) GetUserDirectory(ctx context.Context, access AccessContext) (*
 	var approvedRole model.Role
 	var choices []model.Role
 	if actor.Can(model.PermUserUpdate) || actor.Can(model.PermUserCreate) {
-		choices, err = selectRoles(ctx, tx, roleAccessQuery+` ORDER BY r.name COLLATE NOCASE, r.id, rp.permission`)
+		choices, err = selectRoles(ctx, tx, roleAccessQuery+` ORDER BY wh_lower(r.name), r.id, rp.permission`)
 		if err != nil {
 			return nil, err
 		}
@@ -457,7 +450,7 @@ func (s *Storage) AssignUserRole(ctx context.Context, access AccessContext, emai
 	if email == "" || roleID <= 0 {
 		return fmt.Errorf("%w: email and an assignable role ID are required", ErrValidation)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -486,7 +479,7 @@ func (s *Storage) AssignUserRole(ctx context.Context, access AccessContext, emai
 	if !canAssignRole(actor, target, role) {
 		return ErrForbidden
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET role_id = ?, updated_at = datetime('now') WHERE id = ?`, role.ID, target.User.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET role_id = ?, updated_at = ? WHERE id = ?`, role.ID, time.Now().UTC(), target.User.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -497,7 +490,7 @@ func (s *Storage) RemoveUser(ctx context.Context, access AccessContext, email st
 	if email == "" {
 		return fmt.Errorf("%w: email is required", ErrValidation)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return err
 	}

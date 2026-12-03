@@ -1,15 +1,29 @@
-version: '3.8'
-
 services:
+  warehouse-migrate:
+    build: .
+    restart: "no"
+    command: ["db", "up"]
+    environment:
+      - DB_PATH=/data/warehouse.db
+      - DB_DRIVER=${DB_DRIVER:-sqlite}
+      - DATABASE_URL=${DATABASE_URL:-}
+    volumes:
+      - warehouse-data:/data
+
   warehouse-server:
     build: .
     container_name: warehouse-server
     restart: unless-stopped
+    depends_on:
+      warehouse-migrate:
+        condition: service_completed_successfully
     ports:
       - "8080:8080"
     environment:
       - PORT=8080
       - DB_PATH=/data/warehouse.db
+      - DB_DRIVER=${DB_DRIVER:-sqlite}
+      - DATABASE_URL=${DATABASE_URL:-}
       - SYNC_TIMEZONE=Asia/Makassar
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
       - SPREADSHEET_ID=${SPREADSHEET_ID:-1X3FqpqpP7utvkyFK98YE863ItVsvmmUrBTBsGfuzK3s}

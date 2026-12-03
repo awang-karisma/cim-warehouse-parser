@@ -1477,29 +1477,45 @@ func TestStorage_DeliveriesSyncAndQuery(t *testing.T) {
 	}
 }
 
+func legacyDeliveryDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE items (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, row_index INTEGER, order_id TEXT,
+		order_number TEXT, ecatalog_number TEXT, tanggal DATE, customer TEXT, area TEXT,
+		nama_barang TEXT, jumlah TEXT, satuan TEXT, tanggal_pengiriman TEXT,
+		lead_time_pengiriman TEXT, jumlah_terkirim TEXT, belum_terkirim TEXT,
+		status_order TEXT, status_barang TEXT, keterangan TEXT, catatan TEXT
+	); CREATE TABLE deliveries (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+		delivery_date TEXT NOT NULL, shipped_quantity TEXT NOT NULL, shipment_index INTEGER NOT NULL DEFAULT 0
+	)`)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	return db
+}
+
 func TestStorage_DeliveriesMigrationBackfill(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "legacy.db")
 
-	// Create store
-	store1, err := storage.New(dbPath)
-	if err != nil {
-		t.Fatalf("failed to create store: %v", err)
-	}
-
-	// Directly insert item without deliveries (simulating legacy database before deliveries table)
-	_, err = store1.DB().Exec(`
+	db := legacyDeliveryDB(t, dbPath)
+	_, err := db.Exec(`
 		INSERT INTO items (row_index, order_id, order_number, customer, area, nama_barang, jumlah, satuan, tanggal_pengiriman, status_order)
 		VALUES (2, 'ORD-OLD', 'EP-123', 'RS Legacy', 'Mataram', 'Kapas', '10', 'ROLL', '10/01/2026 (5), 15/01/2026 (5)', 'SELESAI')
 	`)
 	if err != nil {
 		t.Fatalf("failed to insert legacy item: %v", err)
 	}
-	// Delete deliveries for this item to simulate pre-migration state
-	_, _ = store1.DB().Exec(`DELETE FROM deliveries`)
-	store1.Close()
-
-	// Reopen store to trigger migrate() backfill
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// First storage open adopts and repairs the unversioned fixture.
 	store2, err := storage.New(dbPath)
 	if err != nil {
 		t.Fatalf("failed to reopen store: %v", err)
@@ -1522,13 +1538,8 @@ func TestStorage_DeliveriesMigrationRepair(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "legacy_repair.db")
 
-	// 1. Create store and populate legacy single-blob delivery (old buggy state)
-	store1, err := storage.New(dbPath)
-	if err != nil {
-		t.Fatalf("failed to create store: %v", err)
-	}
-
-	res, err := store1.DB().Exec(`
+	db := legacyDeliveryDB(t, dbPath)
+	res, err := db.Exec(`
 		INSERT INTO items (row_index, order_id, order_number, customer, area, nama_barang, jumlah, satuan, tanggal_pengiriman, status_order)
 		VALUES (1, 'ORD-BLOB', 'EP-BLOB', 'RS Blob', 'Mataram', 'Reagen', '100', 'BOX', '08/07/2026 (39 pack) 24/07/2026 (45 pack)', 'SELESAI')
 	`)
@@ -1538,16 +1549,17 @@ func TestStorage_DeliveriesMigrationRepair(t *testing.T) {
 	itemID, _ := res.LastInsertId()
 
 	// Insert buggy single row containing the raw blob as delivery_date
-	_, err = store1.DB().Exec(`
+	_, err = db.Exec(`
 		INSERT INTO deliveries (item_id, delivery_date, shipped_quantity, shipment_index)
 		VALUES (?, '08/07/2026 (39 pack) 24/07/2026 (45 pack)', '', 0)
 	`, itemID)
 	if err != nil {
 		t.Fatalf("failed to insert buggy delivery: %v", err)
 	}
-	store1.Close()
-
-	// 2. Reopen store to trigger migrate() -> repairDeliveries()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// First storage open adopts and repairs the unversioned fixture.
 	store2, err := storage.New(dbPath)
 	if err != nil {
 		t.Fatalf("failed to reopen store: %v", err)

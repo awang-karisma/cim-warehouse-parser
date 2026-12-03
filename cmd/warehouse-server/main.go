@@ -4,12 +4,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,11 +31,49 @@ import (
 	"google.golang.org/api/sheets/v4"
 )
 
+func runDBCommand(ctx context.Context, opts storage.Options, args []string) error {
+	if len(args) < 2 || args[0] != "db" {
+		return errors.New("usage: warehouse-server db status|up|down <target-version>")
+	}
+	action := args[1]
+	var target int64
+	if action == "down" {
+		if len(args) != 3 || args[2] == "" {
+			return errors.New("usage: warehouse-server db down <target-version>")
+		}
+		for _, c := range args[2] {
+			if c < '0' || c > '9' {
+				return errors.New("target version must be a decimal integer")
+			}
+		}
+		var err error
+		target, err = strconv.ParseInt(args[2], 10, 64)
+		if err != nil {
+			return errors.New("target version must be a decimal integer")
+		}
+	} else if (action != "status" && action != "up") || len(args) != 2 {
+		return errors.New("usage: warehouse-server db status|up|down <target-version>")
+	}
+	current, latest, err := storage.RunMigration(ctx, opts, action, target)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s schema: %d/%d\n", opts.Driver, current, latest)
+	return nil
+}
+
 func main() {
 	// 1. Initialize configuration
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("failed to load configuration: %v", err)
+	}
+	opts := storage.Options{Driver: storage.Driver(cfg.DBDriver), Path: cfg.DBPath, DSN: cfg.DatabaseURL}
+	if len(os.Args) > 1 {
+		if err := runDBCommand(context.Background(), opts, os.Args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 
 	if cfg.GoogleClientID != "" && !slices.ContainsFunc(strings.Split(cfg.SuperadminEmails, ","), func(email string) bool {
@@ -51,17 +90,10 @@ func main() {
 		log.Printf("PostHog OTLP logging enabled (service: %s, env: %s, level: %s)", cfg.PostHogServiceName, cfg.PostHogEnvironment, cfg.PostHogLogLevel)
 	}
 
-	// 2. Ensure DB directory exists and initialize SQLite storage
-	dbDir := filepath.Dir(cfg.DBPath)
-	if dbDir != "" && dbDir != "." {
-		if err := os.MkdirAll(dbDir, 0755); err != nil {
-			log.Fatalf("failed to create database directory %s: %v", dbDir, err)
-		}
-	}
-
-	store, err := storage.New(cfg.DBPath)
+	// 2. Initialize the selected storage engine.
+	store, err := storage.Open(context.Background(), opts)
 	if err != nil {
-		log.Fatalf("failed to initialize database at %s: %v", cfg.DBPath, err)
+		log.Fatalf("failed to initialize database: %v", err)
 	}
 	defer store.Close()
 

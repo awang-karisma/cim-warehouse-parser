@@ -19,13 +19,11 @@ import (
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
 	"github.com/awang-karisma/warehouse-parser/pkg/normalizer"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// Storage wraps a SQLite database handle.
+// Storage wraps a database handle.
 type Storage struct {
-	db *sql.DB
+	db *queryDB
 }
 
 // ErrNotFound is returned when an entity is not found in storage.
@@ -328,517 +326,20 @@ type SearchCustomerResult struct {
 	TotalOrders int    `json:"total_orders"`
 }
 
-// New opens a SQLite database at dbPath with WAL mode and busy timeout pragmas,
-// and automatically migrates the required schema.
+// New opens a SQLite database, adopting an unversioned schema on first use.
 func New(dbPath string) (*Storage, error) {
-	dsn := dbPath
-	if !strings.Contains(dbPath, "_pragma=journal_mode") && !strings.Contains(dbPath, "_pragma=busy_timeout") {
-		sep := "?"
-		if strings.Contains(dbPath, "?") {
-			sep = "&"
-		}
-		dsn = fmt.Sprintf("%s%s_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", dbPath, sep)
-	}
-	// Acquire the writer lock before read-before-write authorization queries.
-	// Explicitly read-only transactions remain deferred.
-	sep := "?"
-	if strings.Contains(dsn, "?") {
-		sep = "&"
-	}
-	dsn += sep + "_txlock=immediate"
-
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
-	}
-
-	// For in-memory databases, ensure all queries reuse the same connection instance
-	if strings.HasPrefix(dbPath, ":memory:") || strings.Contains(dbPath, "mode=memory") {
-		db.SetMaxOpenConns(1)
-	}
-
-	s := &Storage{db: db}
-	if err := s.migrate(); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("failed to migrate tables: %w", err)
-	}
-
-	return s, nil
+	return Open(context.Background(), Options{Driver: SQLite, Path: dbPath})
 }
 
 // DB returns the underlying sql.DB connection.
 func (s *Storage) DB() *sql.DB {
-	return s.db
+	return s.db.DB
 }
 
 // Close closes the database handle.
 func (s *Storage) Close() error {
 	if s.db != nil {
 		return s.db.Close()
-	}
-	return nil
-}
-
-func (s *Storage) migrate() error {
-	schema := `
-	CREATE TABLE IF NOT EXISTS orders (
-		id TEXT PRIMARY KEY,
-		order_number TEXT,
-		ecatalog_number TEXT,
-		tanggal DATE,
-		customer TEXT,
-		area TEXT,
-		total_items INTEGER,
-		updated_at DATETIME
-	);
-
-	CREATE TABLE IF NOT EXISTS items (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		row_index INTEGER,
-		order_id TEXT,
-		order_number TEXT,
-		ecatalog_number TEXT,
-		tanggal DATE,
-		customer TEXT,
-		area TEXT,
-		nama_barang TEXT,
-		jumlah TEXT,
-		satuan TEXT,
-		tanggal_pengiriman TEXT,
-		lead_time_pengiriman TEXT,
-		jumlah_terkirim TEXT,
-		belum_terkirim TEXT,
-		status_order TEXT,
-		status_barang TEXT,
-		keterangan TEXT,
-		catatan TEXT
-	);
-
-	CREATE TABLE IF NOT EXISTS sync_history (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		synced_at DATETIME,
-		status TEXT,
-		items_count INTEGER,
-		orders_count INTEGER,
-		error_message TEXT,
-		duration_ms INTEGER DEFAULT 0
-	);
-
-	CREATE TABLE IF NOT EXISTS sync_status_snapshots (
-		sync_history_id INTEGER PRIMARY KEY REFERENCES sync_history(id) ON DELETE CASCADE,
-		snapshot_date TEXT NOT NULL,
-		status_counts_json TEXT NOT NULL
-	);
-	CREATE INDEX IF NOT EXISTS idx_sync_status_snapshots_date_id ON sync_status_snapshots(snapshot_date, sync_history_id);
-	CREATE TABLE IF NOT EXISTS daily_order_status_days (
-		day TEXT PRIMARY KEY,
-		sync_history_id INTEGER NOT NULL REFERENCES sync_history(id) ON DELETE CASCADE
-	);
-	CREATE TABLE IF NOT EXISTS daily_order_statuses (
-		day TEXT NOT NULL REFERENCES daily_order_status_days(day) ON DELETE CASCADE,
-		order_key TEXT NOT NULL,
-		baseline_status TEXT,
-		latest_status TEXT NOT NULL,
-		present INTEGER NOT NULL CHECK(present IN (0,1)),
-		PRIMARY KEY(day, order_key)
-	);
-
-	CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer);
-	CREATE INDEX IF NOT EXISTS idx_orders_tanggal ON orders(tanggal);
-	CREATE INDEX IF NOT EXISTS idx_orders_area ON orders(area);
-	CREATE INDEX IF NOT EXISTS idx_orders_order_number ON orders(order_number);
-
-	CREATE INDEX IF NOT EXISTS idx_items_order_id ON items(order_id);
-	CREATE INDEX IF NOT EXISTS idx_items_order_number ON items(order_number);
-	CREATE INDEX IF NOT EXISTS idx_items_customer ON items(customer);
-	CREATE INDEX IF NOT EXISTS idx_items_nama_barang ON items(nama_barang);
-	CREATE INDEX IF NOT EXISTS idx_items_status_order ON items(status_order);
-	CREATE INDEX IF NOT EXISTS idx_items_tanggal ON items(tanggal);
-
-	CREATE TABLE IF NOT EXISTS customer_aliases (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		alias TEXT NOT NULL UNIQUE COLLATE NOCASE,
-		canonical TEXT NOT NULL,
-		area TEXT NOT NULL DEFAULT ''
-	);
-	CREATE INDEX IF NOT EXISTS idx_customer_aliases_alias ON customer_aliases(alias);
-
-	CREATE TABLE IF NOT EXISTS customer_locations (
-		customer TEXT PRIMARY KEY COLLATE NOCASE,
-		latitude REAL,
-		longitude REAL,
-		address TEXT NOT NULL DEFAULT '',
-		recipient_name TEXT NOT NULL DEFAULT '',
-		recipient_phone TEXT NOT NULL DEFAULT '',
-		updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
-	);
-
-	CREATE TABLE IF NOT EXISTS app_settings (
-		key TEXT PRIMARY KEY,
-		value TEXT NOT NULL DEFAULT '',
-		updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
-	);
-
-	CREATE TABLE IF NOT EXISTS deliveries (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-		delivery_date TEXT NOT NULL,
-		shipped_quantity TEXT NOT NULL,
-		shipment_index INTEGER NOT NULL DEFAULT 0
-	);
-	CREATE INDEX IF NOT EXISTS idx_deliveries_item_id ON deliveries(item_id);
-	CREATE INDEX IF NOT EXISTS idx_deliveries_delivery_date ON deliveries(delivery_date);
-
-	CREATE TABLE IF NOT EXISTS workday_policies (
-		effective_from TEXT PRIMARY KEY,
-		work_days TEXT NOT NULL,
-		changed_at DATETIME NOT NULL DEFAULT (datetime('now'))
-	);
-
-	CREATE TABLE IF NOT EXISTS accurate_session (
-		id               INTEGER PRIMARY KEY CHECK (id = 1),
-		provider         TEXT NOT NULL DEFAULT 'web',
-		email            TEXT NOT NULL DEFAULT '',
-		device_id        TEXT NOT NULL DEFAULT '',
-		cookies          TEXT NOT NULL DEFAULT '[]',
-		tenant           TEXT NOT NULL DEFAULT '',
-		official_session TEXT NOT NULL DEFAULT ''
-	);
-	INSERT OR IGNORE INTO accurate_session (id) VALUES (1);
-
-	CREATE TABLE IF NOT EXISTS page_designs (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL,
-		paper TEXT NOT NULL DEFAULT 'A4',
-		paper_width_mm REAL NOT NULL DEFAULT 210,
-		paper_height_mm REAL NOT NULL DEFAULT 297,
-		label_width_mm REAL NOT NULL,
-		label_height_mm REAL NOT NULL,
-		cols INTEGER NOT NULL DEFAULT 1,
-		rows INTEGER NOT NULL DEFAULT 1,
-		gap_x_mm REAL NOT NULL DEFAULT 0,
-		gap_y_mm REAL NOT NULL DEFAULT 0,
-		margin_top_mm REAL NOT NULL DEFAULT 0,
-        margin_left_mm REAL NOT NULL DEFAULT 0,
-        is_audit_sheet INTEGER NOT NULL DEFAULT 0,
-        label_layout TEXT DEFAULT NULL,
-        settings_json TEXT NOT NULL DEFAULT '{}',
-        created_at DATETIME NOT NULL DEFAULT (datetime('now')),
-        updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
-    );
-	CREATE TABLE IF NOT EXISTS label_layout_presets (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-		label_layout TEXT NOT NULL,
-		created_at DATETIME NOT NULL DEFAULT (datetime('now')),
-		updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
-	);
-
-
-	CREATE TABLE IF NOT EXISTS delivery_drivers (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-		phone TEXT NOT NULL DEFAULT '',
-		vehicle TEXT NOT NULL DEFAULT '',
-		active INTEGER NOT NULL DEFAULT 1,
-		created_at DATETIME NOT NULL DEFAULT (datetime('now')),
-		updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
-	);
-
-	CREATE TABLE IF NOT EXISTS delivery_runs (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		title TEXT NOT NULL DEFAULT '',
-		driver_id INTEGER NOT NULL DEFAULT 0,
-		driver_name TEXT NOT NULL,
-		areas TEXT NOT NULL DEFAULT '[]',
-		delivery_date TEXT NOT NULL,
-		status TEXT NOT NULL DEFAULT 'PLANNED',
-		notes TEXT NOT NULL DEFAULT '',
-		created_at DATETIME NOT NULL DEFAULT (datetime('now')),
-		updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
-	);
-	CREATE INDEX IF NOT EXISTS idx_delivery_runs_date ON delivery_runs(delivery_date);
-	CREATE INDEX IF NOT EXISTS idx_delivery_runs_status ON delivery_runs(status);
-
-	CREATE TABLE IF NOT EXISTS delivery_run_items (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		run_id INTEGER NOT NULL REFERENCES delivery_runs(id) ON DELETE CASCADE,
-		source_key TEXT NOT NULL DEFAULT '',
-		row_index INTEGER NOT NULL DEFAULT 0,
-		order_id TEXT NOT NULL DEFAULT '',
-		order_number TEXT NOT NULL DEFAULT '',
-		ecatalog_number TEXT NOT NULL DEFAULT '',
-		tanggal TEXT NOT NULL DEFAULT '',
-		customer TEXT NOT NULL DEFAULT '',
-		area TEXT NOT NULL DEFAULT '',
-		nama_barang TEXT NOT NULL,
-		satuan TEXT NOT NULL DEFAULT '',
-		jumlah TEXT NOT NULL DEFAULT '',
-		belum_terkirim TEXT NOT NULL DEFAULT '',
-		planned_qty TEXT NOT NULL,
-		status_order TEXT NOT NULL DEFAULT '',
-		status_barang TEXT NOT NULL DEFAULT '',
-		keterangan TEXT NOT NULL DEFAULT '',
-		catatan TEXT NOT NULL DEFAULT '',
-		note TEXT NOT NULL DEFAULT '',
-		picked INTEGER NOT NULL DEFAULT 0,
-		picked_at TEXT NOT NULL DEFAULT ''
-	);
-	CREATE INDEX IF NOT EXISTS idx_delivery_run_items_run_id ON delivery_run_items(run_id);
-	CREATE INDEX IF NOT EXISTS idx_delivery_run_items_source_key ON delivery_run_items(source_key);
-
-	CREATE TABLE IF NOT EXISTS datalogger_sessions (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL,
-		device_model TEXT NOT NULL DEFAULT '',
-		serial_number TEXT NOT NULL DEFAULT '',
-		record_count INTEGER NOT NULL DEFAULT 0,
-		start_time TEXT NOT NULL DEFAULT '',
-		end_time TEXT NOT NULL DEFAULT '',
-		temp_min REAL NOT NULL DEFAULT 0,
-		temp_max REAL NOT NULL DEFAULT 0,
-		has_humidity INTEGER NOT NULL DEFAULT 0,
-		created_at DATETIME NOT NULL DEFAULT (datetime('now'))
-	);
-	CREATE TABLE IF NOT EXISTS datalogger_records (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		session_id INTEGER NOT NULL REFERENCES datalogger_sessions(id) ON DELETE CASCADE,
-		timestamp TEXT NOT NULL,
-		temperature REAL NOT NULL,
-		humidity REAL,
-		flags TEXT NOT NULL DEFAULT ''
-	);
-	CREATE INDEX IF NOT EXISTS idx_datalogger_records_session ON datalogger_records(session_id);
-	CREATE INDEX IF NOT EXISTS idx_datalogger_records_ts ON datalogger_records(session_id, timestamp);
-	CREATE TABLE IF NOT EXISTS datalogger_profiles (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-		config_json TEXT NOT NULL,
-		created_at DATETIME NOT NULL DEFAULT (datetime('now')),
-		updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
-	);
-	CREATE TABLE IF NOT EXISTS purchase_order_items (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		row_index INTEGER NOT NULL,
-		tanggal TEXT NOT NULL DEFAULT '',
-		pemasok TEXT NOT NULL DEFAULT '',
-		kode_barang TEXT NOT NULL DEFAULT '',
-		nie TEXT NOT NULL DEFAULT '',
-		nama_barang TEXT NOT NULL DEFAULT '',
-		jumlah TEXT NOT NULL DEFAULT '',
-		satuan TEXT NOT NULL DEFAULT '',
-		status_order TEXT NOT NULL DEFAULT '',
-		keterangan TEXT NOT NULL DEFAULT '',
-		clients_json TEXT NOT NULL DEFAULT '[]',
-		is_stock INTEGER NOT NULL DEFAULT 0,
-		catatan TEXT NOT NULL DEFAULT ''
-	);
-	CREATE INDEX IF NOT EXISTS idx_po_items_tanggal ON purchase_order_items(tanggal);
-	CREATE INDEX IF NOT EXISTS idx_po_items_pemasok ON purchase_order_items(pemasok);
-	CREATE INDEX IF NOT EXISTS idx_po_items_status ON purchase_order_items(status_order);
-	`
-	if _, err := s.db.Exec(schema); err != nil {
-		return err
-	}
-
-	// In case tables were created with an earlier schema version without order_number
-	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN order_number TEXT;`)
-	_, _ = s.db.Exec(`ALTER TABLE orders ADD COLUMN ecatalog_number TEXT;`)
-	_, _ = s.db.Exec(`ALTER TABLE items ADD COLUMN order_number TEXT;`)
-	_, _ = s.db.Exec(`ALTER TABLE items ADD COLUMN ecatalog_number TEXT;`)
-	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_orders_order_number ON orders(order_number);`)
-	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_items_order_number ON items(order_number);`)
-	_, _ = s.db.Exec(`ALTER TABLE sync_history ADD COLUMN duration_ms INTEGER DEFAULT 0;`)
-	_, _ = s.db.Exec(`ALTER TABLE customer_aliases ADD COLUMN area TEXT NOT NULL DEFAULT '';`)
-
-	_, _ = s.db.Exec(`ALTER TABLE accurate_session ADD COLUMN provider TEXT NOT NULL DEFAULT 'web';`)
-	_, _ = s.db.Exec(`ALTER TABLE accurate_session ADD COLUMN official_session TEXT NOT NULL DEFAULT '';`)
-	_, _ = s.db.Exec(`ALTER TABLE page_designs ADD COLUMN label_layout TEXT DEFAULT NULL;`)
-	pageDesignColumns, err := s.db.Query(`PRAGMA table_info(page_designs)`)
-	if err != nil {
-		return fmt.Errorf("failed to inspect page design schema: %w", err)
-	}
-	hasSettingsJSON := false
-	for pageDesignColumns.Next() {
-		var cid int
-		var name, dataType string
-		var notNull, primaryKey int
-		var defaultValue any
-		if err := pageDesignColumns.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-			pageDesignColumns.Close()
-			return fmt.Errorf("failed to scan page design schema: %w", err)
-		}
-		if name == "settings_json" {
-			hasSettingsJSON = true
-		}
-	}
-	if err := pageDesignColumns.Err(); err != nil {
-		pageDesignColumns.Close()
-		return fmt.Errorf("failed to read page design schema: %w", err)
-	}
-	if err := pageDesignColumns.Close(); err != nil {
-		return fmt.Errorf("failed to close page design schema rows: %w", err)
-	}
-	if !hasSettingsJSON {
-		if _, err := s.db.Exec(`ALTER TABLE page_designs ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'`); err != nil {
-			return fmt.Errorf("failed to add page design settings column: %w", err)
-		}
-	}
-	if err := s.migrateCustomerLocations(); err != nil {
-		return fmt.Errorf("failed to migrate customer locations: %w", err)
-	}
-	if err := s.migrateUserRoles(); err != nil {
-		return fmt.Errorf("failed to migrate user roles: %w", err)
-	}
-	seedPolicyJSON, _ := json.Marshal(normalizer.BaselineWorkDays)
-	_, _ = s.db.Exec(`
-		INSERT OR IGNORE INTO workday_policies (effective_from, work_days, changed_at)
-		VALUES ('0001-01-01', ?, datetime('now'));
-	`, string(seedPolicyJSON))
-
-	// Migrate legacy DD/MM/YYYY dates in orders and items tables to ISO YYYY-MM-DD
-	if err := s.migrateTanggal(); err != nil {
-		return fmt.Errorf("failed to migrate tanggal: %w", err)
-	}
-	// Normalize any legacy empty or '-' status_order in items table
-	_, _ = s.db.Exec(`UPDATE items SET status_order = 'BELUM SELESAI' WHERE TRIM(status_order) IN ('-', '') OR status_order IS NULL;`)
-	if _, err := s.db.Exec(`UPDATE items SET status_barang = '' WHERE status_barang IS NULL`); err != nil {
-		return fmt.Errorf("failed to repair legacy stock status: %w", err)
-	}
-
-	// Backfill deliveries from existing items that have no deliveries recorded yet
-	bRows, err := s.db.Query(`
-		SELECT id, tanggal_pengiriman FROM items
-		WHERE id NOT IN (SELECT DISTINCT item_id FROM deliveries)
-		  AND tanggal_pengiriman != ''
-	`)
-	if err == nil {
-		type backfillItem struct {
-			id       int64
-			dateText string
-		}
-		var toBackfill []backfillItem
-		for bRows.Next() {
-			var b backfillItem
-			if err := bRows.Scan(&b.id, &b.dateText); err == nil {
-				toBackfill = append(toBackfill, b)
-			}
-		}
-		bRows.Close()
-
-		if len(toBackfill) > 0 {
-			bStmt, err := s.db.Prepare(`
-				INSERT INTO deliveries (item_id, delivery_date, shipped_quantity, shipment_index)
-				VALUES (?, ?, ?, ?)
-			`)
-			if err == nil {
-				defer bStmt.Close()
-				for _, b := range toBackfill {
-					entries := normalizer.ParseDeliveryEntries(b.dateText)
-					for idx, entry := range entries {
-						_, _ = bStmt.Exec(b.id, entry.Date, entry.Quantity, idx)
-					}
-				}
-			}
-		}
-	}
-
-	// Repair deliveries that have legacy dates or unparsed blob formats
-	if err := s.repairDeliveries(); err != nil {
-		return fmt.Errorf("failed to repair deliveries: %w", err)
-	}
-	return nil
-}
-
-func (s *Storage) migrateCustomerLocations() error {
-	rows, err := s.db.Query(`PRAGMA table_info(customer_locations)`)
-	if err != nil {
-		return err
-	}
-	var latNotNull, hasAddress, hasRecName, hasRecPhone bool
-	for rows.Next() {
-		var cid int
-		var name, dataType string
-		var notNull, primaryKey int
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-			rows.Close()
-			return err
-		}
-		switch name {
-		case "latitude":
-			latNotNull = notNull == 1
-		case "address":
-			hasAddress = true
-		case "recipient_name":
-			hasRecName = true
-		case "recipient_phone":
-			hasRecPhone = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if latNotNull {
-		addrExpr := "''"
-		if hasAddress {
-			addrExpr = "address"
-		}
-		recNameExpr := "''"
-		if hasRecName {
-			recNameExpr = "recipient_name"
-		}
-		recPhoneExpr := "''"
-		if hasRecPhone {
-			recPhoneExpr = "recipient_phone"
-		}
-		tx, err := s.db.BeginTx(context.Background(), nil)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback() }()
-		if _, err := tx.Exec(`
-			CREATE TABLE customer_locations_new (
-				customer TEXT PRIMARY KEY COLLATE NOCASE,
-				latitude REAL,
-				longitude REAL,
-				address TEXT NOT NULL DEFAULT '',
-				recipient_name TEXT NOT NULL DEFAULT '',
-				recipient_phone TEXT NOT NULL DEFAULT '',
-				updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
-			);
-		`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(fmt.Sprintf(`
-			INSERT INTO customer_locations_new (customer, latitude, longitude, address, recipient_name, recipient_phone, updated_at)
-			SELECT customer, latitude, longitude, %s, %s, %s, updated_at FROM customer_locations;
-		`, addrExpr, recNameExpr, recPhoneExpr)); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DROP TABLE customer_locations; ALTER TABLE customer_locations_new RENAME TO customer_locations;`); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-	if !hasAddress {
-		if _, err := s.db.Exec(`ALTER TABLE customer_locations ADD COLUMN address TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	if !hasRecName {
-		if _, err := s.db.Exec(`ALTER TABLE customer_locations ADD COLUMN recipient_name TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	if !hasRecPhone {
-		if _, err := s.db.Exec(`ALTER TABLE customer_locations ADD COLUMN recipient_phone TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -874,173 +375,6 @@ func parseStoredDate(val any) time.Time {
 	return time.Time{}
 }
 
-func (s *Storage) migrateTanggal() error {
-	// 1. Orders
-	oRows, err := s.db.Query(`SELECT DISTINCT tanggal FROM orders WHERE tanggal LIKE '%/%'`)
-	if err == nil {
-		var legacyDates []string
-		for oRows.Next() {
-			var d string
-			if err := oRows.Scan(&d); err == nil && strings.TrimSpace(d) != "" {
-				legacyDates = append(legacyDates, d)
-			}
-		}
-		_ = oRows.Close()
-
-		if len(legacyDates) > 0 {
-			stmt, err := s.db.Prepare(`UPDATE orders SET tanggal = ? WHERE tanggal = ?`)
-			if err == nil {
-				defer stmt.Close()
-				for _, legacy := range legacyDates {
-					parsed := normalizer.ParseDate(legacy)
-					if !parsed.IsZero() {
-						iso := parsed.Format("2006-01-02")
-						_, _ = stmt.Exec(iso, legacy)
-					}
-				}
-			}
-		}
-	}
-
-	// 2. Items
-	iRows, err := s.db.Query(`SELECT DISTINCT tanggal FROM items WHERE tanggal LIKE '%/%'`)
-	if err == nil {
-		var legacyDates []string
-		for iRows.Next() {
-			var d string
-			if err := iRows.Scan(&d); err == nil && strings.TrimSpace(d) != "" {
-				legacyDates = append(legacyDates, d)
-			}
-		}
-		_ = iRows.Close()
-
-		if len(legacyDates) > 0 {
-			stmt, err := s.db.Prepare(`UPDATE items SET tanggal = ? WHERE tanggal = ?`)
-			if err == nil {
-				defer stmt.Close()
-				for _, legacy := range legacyDates {
-					parsed := normalizer.ParseDate(legacy)
-					if !parsed.IsZero() {
-						iso := parsed.Format("2006-01-02")
-						_, _ = stmt.Exec(iso, legacy)
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// repairDeliveries fixes legacy deliveries that were stored with DD/MM/YYYY dates
-// or raw blobs (e.g. including unit text or multiple dates in a single row).
-func (s *Storage) repairDeliveries() error {
-	rows, err := s.db.Query(`
-		SELECT DISTINCT d.item_id, i.tanggal_pengiriman
-		FROM deliveries d
-		JOIN items i ON d.item_id = i.id
-		WHERE d.delivery_date LIKE '%/%'
-		   OR d.delivery_date LIKE '%(%'
-		   OR d.delivery_date LIKE '%,%'
-	`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	type repairItem struct {
-		itemID            int64
-		tanggalPengiriman string
-	}
-	var itemsToRepair []repairItem
-	for rows.Next() {
-		var it repairItem
-		if err := rows.Scan(&it.itemID, &it.tanggalPengiriman); err == nil {
-			itemsToRepair = append(itemsToRepair, it)
-		}
-	}
-	_ = rows.Close()
-
-	if len(itemsToRepair) == 0 {
-		return nil
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	delStmt, err := tx.Prepare(`DELETE FROM deliveries WHERE item_id = ?`)
-	if err != nil {
-		return err
-	}
-	defer delStmt.Close()
-
-	insStmt, err := tx.Prepare(`
-		INSERT INTO deliveries (item_id, delivery_date, shipped_quantity, shipment_index)
-		VALUES (?, ?, ?, ?)
-	`)
-	if err != nil {
-		return err
-	}
-	defer insStmt.Close()
-
-	selStmt, err := tx.Prepare(`
-		SELECT delivery_date, shipped_quantity
-		FROM deliveries
-		WHERE item_id = ?
-		ORDER BY shipment_index ASC, id ASC
-	`)
-	if err != nil {
-		return err
-	}
-	defer selStmt.Close()
-
-	for _, it := range itemsToRepair {
-		entries := normalizer.ParseDeliveryEntries(it.tanggalPengiriman)
-
-		dRows, err := selStmt.Query(it.itemID)
-		if err != nil {
-			continue
-		}
-		type simpleDel struct {
-			date string
-			qty  string
-		}
-		var stored []simpleDel
-		for dRows.Next() {
-			var sd simpleDel
-			if err := dRows.Scan(&sd.date, &sd.qty); err == nil {
-				stored = append(stored, sd)
-			}
-		}
-		dRows.Close()
-
-		match := len(stored) == len(entries)
-		if match {
-			for i := range entries {
-				if stored[i].date != entries[i].Date || stored[i].qty != entries[i].Quantity {
-					match = false
-					break
-				}
-			}
-		}
-
-		if !match {
-			if _, err := delStmt.Exec(it.itemID); err != nil {
-				return err
-			}
-			for idx, entry := range entries {
-				if _, err := insStmt.Exec(it.itemID, entry.Date, entry.Quantity, idx); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	return tx.Commit()
-}
-
 // SyncMirror replaces all existing items and orders with remote items and orders
 // in a single atomic transaction. If anything fails, changes are rolled back.
 func (s *Storage) SyncMirror(ctx context.Context, items []model.NormalizedItem, orders []model.Order) error {
@@ -1048,7 +382,7 @@ func (s *Storage) SyncMirror(ctx context.Context, items []model.NormalizedItem, 
 }
 
 func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem, orders []model.Order, now time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -1222,7 +556,7 @@ func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem
 			nama_barang, jumlah, satuan, tanggal_pengiriman,
 			lead_time_pengiriman, jumlah_terkirim, belum_terkirim,
 			status_order, status_barang, keterangan, catatan
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare item insert statement: %w", err)
@@ -1230,8 +564,8 @@ func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem
 	defer itemStmt.Close()
 
 	deliveryStmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO deliveries (item_id, delivery_date, shipped_quantity, shipment_index)
-		VALUES (?, ?, ?, ?)
+		INSERT INTO deliveries (item_id, delivery_date, shipped_quantity, shipment_index, delivery_sort_date)
+		VALUES (?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare delivery statement: %w", err)
@@ -1269,22 +603,19 @@ func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem
 			if !it.Tanggal.IsZero() {
 				tanggalStr = it.Tanggal.UTC().Format("2006-01-02")
 			}
-			res, err := itemStmt.ExecContext(ctx,
+			var itemID int64
+			err := itemStmt.QueryRowContext(ctx,
 				it.RowIndex, ordID, orderNum, ecatNum, tanggalStr, it.Customer, cleanArea,
 				it.NamaBarang, it.Jumlah, it.Satuan, it.TanggalPengiriman,
 				it.LeadTimePengiriman, it.JumlahTerkirim, it.BelumTerkirim,
 				normalizer.NormalizeStatusOrder(it.StatusOrder), it.StatusBarang, it.Keterangan, it.Catatan,
-			)
+			).Scan(&itemID)
 			if err != nil {
 				return fmt.Errorf("failed to insert item (row %d): %w", it.RowIndex, err)
 			}
-			itemID, err := res.LastInsertId()
-			if err != nil {
-				return fmt.Errorf("failed to get item insert id (row %d): %w", it.RowIndex, err)
-			}
 			delEntries := normalizer.ParseDeliveryEntries(it.TanggalPengiriman)
 			for dIdx, dEntry := range delEntries {
-				if _, err := deliveryStmt.ExecContext(ctx, itemID, dEntry.Date, dEntry.Quantity, dIdx); err != nil {
+				if _, err := deliveryStmt.ExecContext(ctx, itemID, dEntry.Date, dEntry.Quantity, dIdx, deliverySortKey(dEntry.Date)); err != nil {
 					return fmt.Errorf("failed to insert delivery (item %d, entry %d): %w", itemID, dIdx, err)
 				}
 			}
@@ -1316,22 +647,19 @@ func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem
 				if !ord.Tanggal.IsZero() {
 					tanggalStr = ord.Tanggal.UTC().Format("2006-01-02")
 				}
-				res, err := itemStmt.ExecContext(ctx,
+				var itemID int64
+				err := itemStmt.QueryRowContext(ctx,
 					oi.RowIndex, ord.ID, orderNum, ecatNum, tanggalStr, ord.Customer, cleanArea,
 					oi.NamaBarang, oi.Jumlah, oi.Satuan, oi.TanggalPengiriman,
 					oi.LeadTimePengiriman, oi.JumlahTerkirim, oi.BelumTerkirim,
 					normalizer.NormalizeStatusOrder(oi.StatusOrder), oi.StatusBarang, oi.Keterangan, oi.Catatan,
-				)
+				).Scan(&itemID)
 				if err != nil {
 					return fmt.Errorf("failed to insert order item (order %s, row %d): %w", ord.ID, oi.RowIndex, err)
 				}
-				itemID, err := res.LastInsertId()
-				if err != nil {
-					return fmt.Errorf("failed to get order item insert id (order %s, row %d): %w", ord.ID, oi.RowIndex, err)
-				}
 				delEntries := normalizer.ParseDeliveryEntries(oi.TanggalPengiriman)
 				for dIdx, dEntry := range delEntries {
-					if _, err := deliveryStmt.ExecContext(ctx, itemID, dEntry.Date, dEntry.Quantity, dIdx); err != nil {
+					if _, err := deliveryStmt.ExecContext(ctx, itemID, dEntry.Date, dEntry.Quantity, dIdx, deliverySortKey(dEntry.Date)); err != nil {
 						return fmt.Errorf("failed to insert delivery (item %d, entry %d): %w", itemID, dIdx, err)
 					}
 				}
@@ -1341,16 +669,13 @@ func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem
 
 	// Record sync history in the same transaction
 	// Record sync history and its derived status snapshot atomically.
-	result, err := tx.ExecContext(ctx, `
+	var syncID int64
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO sync_history (synced_at, status, items_count, orders_count, error_message)
-		VALUES (?, ?, ?, ?, ?)
-	`, now, "SUCCESS", totalItemsCount, len(orders), "")
+		VALUES (?, ?, ?, ?, ?) RETURNING id
+	`, now, "SUCCESS", totalItemsCount, len(orders), "").Scan(&syncID)
 	if err != nil {
 		return fmt.Errorf("failed to record sync history: %w", err)
-	}
-	syncID, err := result.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("failed to read sync history ID: %w", err)
 	}
 	newStates, err := readOrderStates(ctx, tx)
 	if err != nil {
@@ -1390,7 +715,7 @@ type orderState struct {
 	FirstRow                           int
 }
 
-func readOrderStates(ctx context.Context, tx *sql.Tx) ([]orderState, error) {
+func readOrderStates(ctx context.Context, tx *queryTx) ([]orderState, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT o.id, o.order_number, o.tanggal, o.customer, i.status_order, COALESCE(i.row_index, 0) FROM orders o LEFT JOIN items i ON i.order_id = o.id ORDER BY o.id, i.id`)
 	if err != nil {
 		return nil, err
@@ -1456,7 +781,7 @@ func readOrderStates(ctx context.Context, tx *sql.Tx) ([]orderState, error) {
 	return states, nil
 }
 
-func orderStatusCounts(ctx context.Context, tx *sql.Tx) (map[string]int, error) {
+func orderStatusCounts(ctx context.Context, tx *queryTx) (map[string]int, error) {
 	states, err := readOrderStates(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -1538,7 +863,7 @@ func dailyOrderKeys(oldStates, newStates []orderState) (map[string]string, map[s
 	return oldKeys, newKeys, nil
 }
 
-func recordDailyOrderStatuses(ctx context.Context, tx *sql.Tx, syncID int64, day string, oldStates, newStates []orderState) error {
+func recordDailyOrderStatuses(ctx context.Context, tx *queryTx, syncID int64, day string, oldStates, newStates []orderState) error {
 	oldKeys, newKeys, err := dailyOrderKeys(oldStates, newStates)
 	if err != nil {
 		return err
@@ -1574,7 +899,7 @@ func recordDailyOrderStatuses(ctx context.Context, tx *sql.Tx, syncID int64, day
 		}
 	}
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM daily_order_status_days WHERE day = ?)`, day).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS(SELECT 1 FROM daily_order_status_days WHERE day = ?) THEN 1 ELSE 0 END`, day).Scan(&exists); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO daily_order_status_days(day, sync_history_id) VALUES(?, ?) ON CONFLICT(day) DO UPDATE SET sync_history_id=excluded.sync_history_id`, day, syncID); err != nil {
@@ -1622,7 +947,7 @@ func (s *Storage) UpdateLastSyncDuration(ctx context.Context, durationMs int64) 
 
 // GetCustomerAliases returns a map of lowercase alias (and lowercase canonical) to CustomerAlias.
 func (s *Storage) GetCustomerAliases(ctx context.Context) (map[string]model.CustomerAlias, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT LOWER(alias), canonical, COALESCE(area, '') FROM customer_aliases")
+	rows, err := s.db.QueryContext(ctx, "SELECT wh_lower(alias), canonical, COALESCE(area, '') FROM customer_aliases")
 	if err != nil {
 		return nil, fmt.Errorf("failed to query customer aliases: %w", err)
 	}
@@ -1659,7 +984,7 @@ func (s *Storage) GetCustomerAliases(ctx context.Context) (map[string]model.Cust
 
 // GetCustomerAliasesGrouped returns customer aliases grouped by canonical name, ordered by canonical then alias.
 func (s *Storage) GetCustomerAliasesGrouped(ctx context.Context) ([]CustomerAliasGroup, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT alias, canonical, COALESCE(area, '') FROM customer_aliases ORDER BY canonical COLLATE NOCASE, alias COLLATE NOCASE")
+	rows, err := s.db.QueryContext(ctx, "SELECT alias, canonical, COALESCE(area, '') FROM customer_aliases ORDER BY wh_lower(canonical), wh_lower(alias)")
 	if err != nil {
 		return nil, fmt.Errorf("failed to query grouped customer aliases: %w", err)
 	}
@@ -1759,7 +1084,7 @@ type ImportCustomerAliasesResult struct {
 
 // GetCustomerAliasesFlat returns all customer alias mappings ordered by canonical and alias.
 func (s *Storage) GetCustomerAliasesFlat(ctx context.Context) ([]model.CustomerAlias, error) {
-	query := "SELECT alias, canonical, COALESCE(area, '') FROM customer_aliases ORDER BY canonical COLLATE NOCASE, alias COLLATE NOCASE"
+	query := "SELECT alias, canonical, COALESCE(area, '') FROM customer_aliases ORDER BY wh_lower(canonical), wh_lower(alias)"
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query customer aliases: %w", err)
@@ -1839,7 +1164,7 @@ func (s *Storage) SetCustomerDetails(ctx context.Context, customer string, lat, 
 	trimmedRecName := strings.TrimSpace(recipientName)
 	trimmedRecPhone := strings.TrimSpace(recipientPhone)
 	if lat == nil && lng == nil && trimmedAddr == "" && trimmedRecName == "" && trimmedRecPhone == "" {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM customer_locations WHERE customer = ? COLLATE NOCASE`, trimmed); err != nil {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM customer_locations WHERE wh_lower(customer) = wh_lower(?)`, trimmed); err != nil {
 			return fmt.Errorf("failed to clear customer details: %w", err)
 		}
 		return nil
@@ -1854,17 +1179,17 @@ func (s *Storage) SetCustomerDetails(ctx context.Context, customer string, lat, 
 	}
 	query := `
 		INSERT INTO customer_locations (customer, latitude, longitude, address, recipient_name, recipient_phone, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
-		ON CONFLICT(customer) DO UPDATE SET
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(wh_lower(customer)) DO UPDATE SET
 			customer = excluded.customer,
 			latitude = excluded.latitude,
 			longitude = excluded.longitude,
 			address = excluded.address,
 			recipient_name = excluded.recipient_name,
 			recipient_phone = excluded.recipient_phone,
-			updated_at = datetime('now')
+			updated_at = excluded.updated_at
 	`
-	if _, err := s.db.ExecContext(ctx, query, trimmed, latArg, lngArg, trimmedAddr, trimmedRecName, trimmedRecPhone); err != nil {
+	if _, err := s.db.ExecContext(ctx, query, trimmed, latArg, lngArg, trimmedAddr, trimmedRecName, trimmedRecPhone, time.Now().UTC()); err != nil {
 		return fmt.Errorf("failed to set customer details: %w", err)
 	}
 	return nil
@@ -1877,7 +1202,7 @@ func (s *Storage) SetCustomerLocation(ctx context.Context, customer string, lat,
 		return &ValidationError{Message: "customer cannot be empty"}
 	}
 	var addr, recName, recPhone string
-	err := s.db.QueryRowContext(ctx, `SELECT address, recipient_name, recipient_phone FROM customer_locations WHERE customer = ? COLLATE NOCASE`, trimmed).Scan(&addr, &recName, &recPhone)
+	err := s.db.QueryRowContext(ctx, `SELECT address, recipient_name, recipient_phone FROM customer_locations WHERE wh_lower(customer) = wh_lower(?)`, trimmed).Scan(&addr, &recName, &recPhone)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("failed to load existing customer details: %w", err)
 	}
@@ -1893,7 +1218,7 @@ func (s *Storage) GetCustomerLocationRow(ctx context.Context, customer string) (
 	var loc CustomerLocation
 	var lat, lng sql.NullFloat64
 	err := s.db.QueryRowContext(ctx,
-		"SELECT customer, latitude, longitude, address, recipient_name, recipient_phone FROM customer_locations WHERE customer = ? COLLATE NOCASE",
+		"SELECT customer, latitude, longitude, address, recipient_name, recipient_phone FROM customer_locations WHERE wh_lower(customer) = wh_lower(?)",
 		trimmed,
 	).Scan(&loc.Customer, &lat, &lng, &loc.Address, &loc.RecipientName, &loc.RecipientPhone)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1913,7 +1238,7 @@ func (s *Storage) GetCustomerLocationRow(ctx context.Context, customer string) (
 
 // GetCustomerLocations returns all saved customer locations and contact details ordered by customer name.
 func (s *Storage) GetCustomerLocations(ctx context.Context) ([]CustomerLocation, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT customer, latitude, longitude, address, recipient_name, recipient_phone FROM customer_locations ORDER BY customer COLLATE NOCASE")
+	rows, err := s.db.QueryContext(ctx, "SELECT customer, latitude, longitude, address, recipient_name, recipient_phone FROM customer_locations ORDER BY wh_lower(customer)")
 	if err != nil {
 		return nil, fmt.Errorf("failed to query customer locations: %w", err)
 	}
@@ -1969,11 +1294,11 @@ func (s *Storage) ExportCustomerAliasesJSON(ctx context.Context) ([]byte, error)
 	return json.Marshal(doc)
 }
 
-func applyCustomerAliasTx(ctx context.Context, tx *sql.Tx, trimmedAlias, trimmedCanonical, trimmedArea string) error {
+func applyCustomerAliasTx(ctx context.Context, tx *queryTx, trimmedAlias, trimmedCanonical, trimmedArea string) error {
 	query := `
 		INSERT INTO customer_aliases (alias, canonical, area)
 		VALUES (?, ?, ?)
-		ON CONFLICT(alias) DO UPDATE SET canonical = excluded.canonical, area = excluded.area
+		ON CONFLICT(wh_lower(alias)) DO UPDATE SET canonical = excluded.canonical, area = excluded.area
 	`
 	if _, err := tx.ExecContext(ctx, query, trimmedAlias, trimmedCanonical, trimmedArea); err != nil {
 		return fmt.Errorf("failed to set customer alias: %w", err)
@@ -1982,7 +1307,7 @@ func applyCustomerAliasTx(ctx context.Context, tx *sql.Tx, trimmedAlias, trimmed
 	canonicalArea := ""
 	if trimmedArea == "" {
 		for _, table := range []string{"orders", "items"} {
-			query := `SELECT COALESCE(MAX(NULLIF(TRIM(area), '')), '') FROM ` + table + ` WHERE customer = ? COLLATE BINARY`
+			query := `SELECT COALESCE(MAX(NULLIF(TRIM(area), '')), '') FROM ` + table + ` WHERE customer = ? COLLATE WH_BINARY`
 			if err := tx.QueryRowContext(ctx, query, trimmedCanonical).Scan(&canonicalArea); err != nil {
 				return fmt.Errorf("failed to find canonical customer area in %s: %w", table, err)
 			}
@@ -1992,20 +1317,21 @@ func applyCustomerAliasTx(ctx context.Context, tx *sql.Tx, trimmedAlias, trimmed
 		}
 	}
 	for _, table := range []string{"orders", "items"} {
-		query := `UPDATE ` + table + ` SET customer = ?, area = CASE WHEN ? != '' THEN ? WHEN TRIM(COALESCE(area, '')) = '' THEN ? ELSE area END WHERE customer = ? COLLATE NOCASE`
+		query := `UPDATE ` + table + ` SET customer = ?, area = CASE WHEN ? != '' THEN ? WHEN TRIM(COALESCE(area, '')) = '' THEN ? ELSE area END WHERE wh_lower(customer) = wh_lower(?)`
 		if _, err := tx.ExecContext(ctx, query, trimmedCanonical, trimmedArea, trimmedArea, canonicalArea, trimmedAlias); err != nil {
 			return fmt.Errorf("failed to canonicalize customer alias in %s: %w", table, err)
 		}
 	}
+	now := time.Now().UTC()
 	if strings.EqualFold(trimmedAlias, trimmedCanonical) {
-		if _, err := tx.ExecContext(ctx, `UPDATE customer_locations SET customer = ?, updated_at = datetime('now') WHERE customer = ? COLLATE NOCASE`, trimmedCanonical, trimmedAlias); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE customer_locations SET customer = ?, updated_at = ? WHERE wh_lower(customer) = wh_lower(?)`, trimmedCanonical, now, trimmedAlias); err != nil {
 			return fmt.Errorf("failed to update customer location casing: %w", err)
 		}
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE customer_locations SET customer = ?, updated_at = datetime('now') WHERE customer = ? COLLATE NOCASE`, trimmedCanonical, trimmedAlias); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE customer_locations SET customer = ?, updated_at = ? WHERE wh_lower(customer) = wh_lower(?) AND NOT EXISTS (SELECT 1 FROM customer_locations WHERE wh_lower(customer) = wh_lower(?))`, trimmedCanonical, now, trimmedAlias, trimmedCanonical); err != nil {
 			return fmt.Errorf("failed to migrate customer location: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM customer_locations WHERE customer = ? COLLATE NOCASE`, trimmedAlias); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM customer_locations WHERE wh_lower(customer) = wh_lower(?)`, trimmedAlias); err != nil {
 			return fmt.Errorf("failed to clean up migrated customer location: %w", err)
 		}
 	}
@@ -2027,7 +1353,7 @@ func (s *Storage) SetCustomerAlias(ctx context.Context, alias, canonical, area s
 		return fmt.Errorf("alias cannot be equal to canonical name")
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin customer alias transaction: %w", err)
 	}
@@ -2190,7 +1516,7 @@ func (s *Storage) ImportCustomerAliasesJSON(ctx context.Context, data []byte, mo
 		deduped[key] = item
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return res, fmt.Errorf("failed to begin customer alias import transaction: %w", err)
 	}
@@ -2215,6 +1541,7 @@ func (s *Storage) ImportCustomerAliasesJSON(ctx context.Context, data []byte, mo
 		res.Imported++
 	}
 
+	now := time.Now().UTC()
 	for _, loc := range validatedLocations {
 		var latArg, lngArg any
 		if loc.Latitude != nil && loc.Longitude != nil {
@@ -2223,17 +1550,17 @@ func (s *Storage) ImportCustomerAliasesJSON(ctx context.Context, data []byte, mo
 		}
 		locQuery := `
 			INSERT INTO customer_locations (customer, latitude, longitude, address, recipient_name, recipient_phone, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
-			ON CONFLICT(customer) DO UPDATE SET
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(wh_lower(customer)) DO UPDATE SET
 				customer = excluded.customer,
 				latitude = excluded.latitude,
 				longitude = excluded.longitude,
 				address = excluded.address,
 				recipient_name = excluded.recipient_name,
 				recipient_phone = excluded.recipient_phone,
-				updated_at = datetime('now')
+				updated_at = excluded.updated_at
 		`
-		if _, err := tx.ExecContext(ctx, locQuery, loc.Customer, latArg, lngArg, loc.Address, loc.RecipientName, loc.RecipientPhone); err != nil {
+		if _, err := tx.ExecContext(ctx, locQuery, loc.Customer, latArg, lngArg, loc.Address, loc.RecipientName, loc.RecipientPhone, now); err != nil {
 			return res, fmt.Errorf("failed to import customer location: %w", err)
 		}
 	}
@@ -2252,7 +1579,7 @@ func (s *Storage) DeleteCustomerAlias(ctx context.Context, alias string) error {
 		return fmt.Errorf("alias cannot be empty")
 	}
 
-	query := `DELETE FROM customer_aliases WHERE alias = ? COLLATE NOCASE`
+	query := `DELETE FROM customer_aliases WHERE wh_lower(alias) = wh_lower(?)`
 	if _, err := s.db.ExecContext(ctx, query, trimmedAlias); err != nil {
 		return fmt.Errorf("failed to delete customer alias: %w", err)
 	}
@@ -2283,8 +1610,8 @@ func (s *Storage) customerMatchPatterns(ctx context.Context, query string) ([]st
 
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT alias, canonical FROM customer_aliases
-		WHERE alias LIKE ? OR canonical LIKE ?
-	`, pattern, pattern)
+		WHERE wh_lower(alias) LIKE wh_lower(?) ESCAPE '^' OR wh_lower(canonical) LIKE wh_lower(?) ESCAPE '^'
+	`, escapeLike(pattern), escapeLike(pattern))
 	if err != nil {
 		return patterns, nil // fallback to base pattern if query fails
 	}
@@ -2314,7 +1641,7 @@ func normalizedSortDirection(value string) string {
 
 const (
 	orderStatusRankSubquery = `COALESCE((
-		SELECT CASE UPPER(TRIM(status_order))
+		SELECT CASE wh_upper(TRIM(status_order))
 			WHEN 'BELUM SELESAI' THEN 0
 			WHEN 'PROSES' THEN 1
 			WHEN 'PENDING' THEN 2
@@ -2323,32 +1650,32 @@ const (
 		FROM items
 		WHERE items.order_id = orders.id
 		ORDER BY
-			CASE UPPER(TRIM(status_order))
+			CASE wh_upper(TRIM(status_order))
 				WHEN 'BELUM SELESAI' THEN 0
 				WHEN 'PROSES' THEN 1
 				WHEN 'PENDING' THEN 2
 				ELSE 3
 			END ASC,
-			LOWER(status_order) ASC
+			wh_lower(status_order) ASC NULLS FIRST
 		LIMIT 1
 	), 4)`
 
 	orderStatusNameSubquery = `COALESCE((
-		SELECT LOWER(status_order)
+		SELECT wh_lower(status_order)
 		FROM items
 		WHERE items.order_id = orders.id
 		ORDER BY
-			CASE UPPER(TRIM(status_order))
+			CASE wh_upper(TRIM(status_order))
 				WHEN 'BELUM SELESAI' THEN 0
 				WHEN 'PROSES' THEN 1
 				WHEN 'PENDING' THEN 2
 				ELSE 3
 			END ASC,
-			LOWER(status_order) ASC
+			wh_lower(status_order) ASC NULLS FIRST
 		LIMIT 1
 	), '')`
 
-	itemStatusRankExpr = `(CASE UPPER(TRIM(status_order))
+	itemStatusRankExpr = `(CASE wh_upper(TRIM(status_order))
 		WHEN 'BELUM SELESAI' THEN 0
 		WHEN 'PROSES' THEN 1
 		WHEN 'PENDING' THEN 2
@@ -2358,79 +1685,92 @@ const (
 
 func orderSortSQL(sortField, direction string) string {
 	dir := normalizedSortDirection(direction)
+	nullDir := nullableSortDirection(dir)
 	cleanField := strings.ToLower(strings.TrimSpace(sortField))
 	switch cleanField {
 	case "", string(SortDate), string(SortTanggal):
-		return fmt.Sprintf("tanggal %s, %s ASC, %s ASC, orders.id ASC", dir, orderStatusRankSubquery, orderStatusNameSubquery)
+		return fmt.Sprintf("tanggal %s, %s ASC, %s ASC, orders.id ASC", nullDir, orderStatusRankSubquery, orderStatusNameSubquery)
 	case string(SortStatus):
-		return fmt.Sprintf("%s %s, %s %s, tanggal DESC, orders.id ASC", orderStatusRankSubquery, dir, orderStatusNameSubquery, dir)
+		return fmt.Sprintf("%s %s, %s %s, tanggal DESC NULLS LAST, orders.id ASC", orderStatusRankSubquery, dir, orderStatusNameSubquery, dir)
 	case string(SortID):
-		return fmt.Sprintf("orders.id %s, tanggal DESC", dir)
+		return fmt.Sprintf("orders.id %s, tanggal DESC NULLS LAST", dir)
 	case string(SortOrderNumber), string(SortEcatalogNumber):
-		return fmt.Sprintf("COALESCE(NULLIF(order_number, ''), ecatalog_number, '') COLLATE NOCASE %s, tanggal DESC, orders.id ASC", dir)
+		return fmt.Sprintf("wh_lower(COALESCE(NULLIF(order_number, ''), ecatalog_number, '')) %s, tanggal DESC NULLS LAST, orders.id ASC", dir)
 	case string(SortCustomer):
-		return fmt.Sprintf("customer COLLATE NOCASE %s, tanggal DESC, orders.id ASC", dir)
+		return fmt.Sprintf("wh_lower(customer) %s, tanggal DESC NULLS LAST, orders.id ASC", nullDir)
 	case string(SortArea):
-		return fmt.Sprintf("area COLLATE NOCASE %s, tanggal DESC, orders.id ASC", dir)
+		return fmt.Sprintf("wh_lower(area) %s, tanggal DESC NULLS LAST, orders.id ASC", nullDir)
 	case string(SortItems), string(SortTotalItems):
-		return fmt.Sprintf("CAST(COALESCE(total_items, (SELECT COUNT(*) FROM items WHERE items.order_id = orders.id)) AS INTEGER) %s, tanggal DESC, orders.id ASC", dir)
+		return fmt.Sprintf("CAST(COALESCE(total_items, (SELECT COUNT(*) FROM items WHERE items.order_id = orders.id)) AS INTEGER) %s, tanggal DESC NULLS LAST, orders.id ASC", dir)
 	default:
-		return fmt.Sprintf("tanggal DESC, %s ASC, %s ASC, orders.id ASC", orderStatusRankSubquery, orderStatusNameSubquery)
+		return fmt.Sprintf("tanggal DESC NULLS LAST, %s ASC, %s ASC, orders.id ASC", orderStatusRankSubquery, orderStatusNameSubquery)
 	}
 }
 
-func itemSortSQL(sortField, direction string) string {
+func (s *Storage) itemSortSQL(sortField, direction string) string {
 	dir := normalizedSortDirection(direction)
+	nullDir := nullableSortDirection(dir)
 	cleanField := strings.ToLower(strings.TrimSpace(sortField))
 	switch cleanField {
 	case "", string(SortDate), string(SortTanggal):
-		return fmt.Sprintf("tanggal %s, %s ASC, LOWER(status_order) ASC, id ASC", dir, itemStatusRankExpr)
+		return fmt.Sprintf("tanggal %s, %s ASC, wh_lower(status_order) ASC NULLS FIRST, id ASC", nullDir, itemStatusRankExpr)
 	case string(SortStatus), string(SortStatusOrder):
-		return fmt.Sprintf("%s %s, LOWER(status_order) %s, tanggal DESC, id ASC", itemStatusRankExpr, dir, dir)
+		return fmt.Sprintf("%s %s, wh_lower(status_order) %s, tanggal DESC NULLS LAST, id ASC", itemStatusRankExpr, dir, nullDir)
 	case string(SortRowIndex):
-		return fmt.Sprintf("row_index %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("row_index %s, tanggal DESC NULLS LAST, id ASC", nullDir)
 	case string(SortOrderNumber), string(SortEcatalogNumber):
-		return fmt.Sprintf("COALESCE(NULLIF(order_number, ''), ecatalog_number, '') COLLATE NOCASE %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("wh_lower(COALESCE(NULLIF(order_number, ''), ecatalog_number, '')) %s, tanggal DESC NULLS LAST, id ASC", dir)
 	case string(SortCustomer):
-		return fmt.Sprintf("customer COLLATE NOCASE %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("wh_lower(customer) %s, tanggal DESC NULLS LAST, id ASC", nullDir)
 	case string(SortArea):
-		return fmt.Sprintf("area COLLATE NOCASE %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("wh_lower(area) %s, tanggal DESC NULLS LAST, id ASC", nullDir)
 	case string(SortNamaBarang):
-		return fmt.Sprintf("nama_barang COLLATE NOCASE %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("wh_lower(nama_barang) %s, tanggal DESC NULLS LAST, id ASC", nullDir)
 	case string(SortJumlah):
-		return fmt.Sprintf("CAST(jumlah AS REAL) %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("%s %s, tanggal DESC NULLS LAST, id ASC", s.realSQL("jumlah"), nullDir)
 	case string(SortStatusBarang):
-		return fmt.Sprintf("status_barang COLLATE NOCASE %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("wh_lower(status_barang) %s, tanggal DESC NULLS LAST, id ASC", nullDir)
 	case string(SortTanggalPengiriman):
-		return fmt.Sprintf("tanggal_pengiriman COLLATE NOCASE %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("wh_lower(tanggal_pengiriman) %s, tanggal DESC NULLS LAST, id ASC", nullDir)
 	case string(SortCatatan), string(SortNotes):
-		return fmt.Sprintf("catatan COLLATE NOCASE %s, tanggal DESC, id ASC", dir)
+		return fmt.Sprintf("wh_lower(catatan) %s, tanggal DESC NULLS LAST, id ASC", nullDir)
 	default:
-		return fmt.Sprintf("tanggal DESC, %s ASC, LOWER(status_order) ASC, id ASC", itemStatusRankExpr)
+		return fmt.Sprintf("tanggal DESC NULLS LAST, %s ASC, wh_lower(status_order) ASC NULLS FIRST, id ASC", itemStatusRankExpr)
 	}
 }
+// deliverySortKey is the frozen syntax-based transformation used by migration 2.
+func deliverySortKey(raw string) string {
+	digits := func(s string) bool {
+		for i := range len(s) {
+			if s[i] < '0' || s[i] > '9' { return false }
+		}
+		return len(s) > 0
+	}
+	if len(raw) >= 10 && raw[4] == '-' && raw[7] == '-' && digits(raw[:4]) && digits(raw[5:7]) && digits(raw[8:10]) {
+		return raw[:10]
+	}
+	day, rest, ok := strings.Cut(raw, "/")
+	if !ok { return "" }
+	month, year, ok := strings.Cut(rest, "/")
+	if !ok || len(day) < 1 || len(day) > 2 || len(month) < 1 || len(month) > 2 || len(year) != 4 || !digits(day) || !digits(month) || !digits(year) {
+		return ""
+	}
+	if len(day) == 1 && len(month) == 1 && month == "0" { return "" }
+	if len(day) == 1 { day = "0" + day }
+	if len(month) == 1 { month = "0" + month }
+	return year + "-" + month + "-" + day
+}
+
 func deliverySortSQL(sortField, direction string) string {
 	dir := normalizedSortDirection(direction)
-	dateExpr := `CASE
-		WHEN d.delivery_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-		THEN substr(d.delivery_date, 1, 10)
-		WHEN d.delivery_date GLOB '[0-9][0-9]/[0-9][0-9]/[0-9][0-9][0-9][0-9]'
-		THEN substr(d.delivery_date, 7, 4) || '-' || substr(d.delivery_date, 4, 2) || '-' || substr(d.delivery_date, 1, 2)
-		WHEN d.delivery_date GLOB '[0-9]/[0-9][0-9]/[0-9][0-9][0-9][0-9]'
-		THEN substr(d.delivery_date, 6, 4) || '-' || substr(d.delivery_date, 3, 2) || '-0' || substr(d.delivery_date, 1, 1)
-		WHEN d.delivery_date GLOB '[0-9][0-9]/[0-9]/[0-9][0-9][0-9][0-9]'
-		THEN substr(d.delivery_date, 6, 4) || '-0' || substr(d.delivery_date, 4, 1) || '-' || substr(d.delivery_date, 1, 2)
-		WHEN d.delivery_date GLOB '[0-9]/[1-9]/[0-9][0-9][0-9][0-9]'
-		THEN substr(d.delivery_date, 5, 4) || '-0' || substr(d.delivery_date, 3, 1) || '-0' || substr(d.delivery_date, 1, 1)
-		ELSE ''
-	END`
+	dateExpr := "d.delivery_sort_date"
 	validOrder := fmt.Sprintf("CASE WHEN (%s) = '' THEN 1 ELSE 0 END ASC", dateExpr)
 	cleanField := strings.ToLower(strings.TrimSpace(sortField))
 	switch cleanField {
 	case string(SortCustomer):
-		return fmt.Sprintf("i.customer COLLATE NOCASE %s, %s, %s DESC, d.id DESC", dir, validOrder, dateExpr)
+		return fmt.Sprintf("wh_lower(i.customer) %s, %s, %s DESC, d.id DESC", nullableSortDirection(dir), validOrder, dateExpr)
 	case string(SortStatus), string(SortStatusOrder):
-		return fmt.Sprintf("i.status_order COLLATE NOCASE %s, %s, %s DESC, d.id DESC", dir, validOrder, dateExpr)
+		return fmt.Sprintf("wh_lower(i.status_order) %s, %s, %s DESC, d.id DESC", nullableSortDirection(dir), validOrder, dateExpr)
 	default:
 		return fmt.Sprintf("%s, %s %s, d.id %s", validOrder, dateExpr, dir, dir)
 	}
@@ -2449,8 +1789,8 @@ func (s *Storage) GetOrders(ctx context.Context, filter OrderFilter) ([]model.Or
 		}
 		custConds := make([]string, len(patterns))
 		for i, p := range patterns {
-			custConds[i] = "customer LIKE ?"
-			args = append(args, p)
+			custConds[i] = "wh_lower(customer) LIKE wh_lower(?) ESCAPE '^'"
+			args = append(args, escapeLike(p))
 		}
 		conditions = append(conditions, "("+strings.Join(custConds, " OR ")+")")
 	}
@@ -2484,8 +1824,8 @@ func (s *Storage) GetOrders(ctx context.Context, filter OrderFilter) ([]model.Or
 			trimmedArea = norm
 		}
 		if trimmedArea != "" && trimmedArea != "-" {
-			conditions = append(conditions, "LOWER(area) LIKE ?")
-			args = append(args, "%"+strings.ToLower(trimmedArea)+"%")
+			conditions = append(conditions, "wh_lower(area) LIKE wh_lower(?) ESCAPE '^'")
+			args = append(args, escapeLike("%"+strings.ToLower(trimmedArea)+"%"))
 		}
 	}
 
@@ -2500,9 +1840,9 @@ func (s *Storage) GetOrders(ctx context.Context, filter OrderFilter) ([]model.Or
 	if filter.Status != "" {
 		trimmedStatus := strings.TrimSpace(filter.Status)
 		if strings.EqualFold(trimmedStatus, "BATAL") {
-			conditions = append(conditions, "(id IN (SELECT DISTINCT order_id FROM items WHERE UPPER(TRIM(COALESCE(status_order, ''))) IN ('BATAL', 'CANCEL')) AND id NOT IN (SELECT DISTINCT order_id FROM items WHERE UPPER(TRIM(COALESCE(status_order, ''))) NOT IN ('BATAL', 'CANCEL')))")
+			conditions = append(conditions, "(id IN (SELECT DISTINCT order_id FROM items WHERE wh_upper(TRIM(COALESCE(status_order, ''))) IN ('BATAL', 'CANCEL')) AND id NOT IN (SELECT DISTINCT order_id FROM items WHERE wh_upper(TRIM(COALESCE(status_order, ''))) NOT IN ('BATAL', 'CANCEL')))")
 		} else {
-			conditions = append(conditions, "id IN (SELECT DISTINCT order_id FROM items WHERE UPPER(TRIM(status_order)) = UPPER(TRIM(?)))")
+			conditions = append(conditions, "id IN (SELECT DISTINCT order_id FROM items WHERE wh_upper(TRIM(status_order)) = wh_upper(TRIM(?)))")
 			args = append(args, filter.Status)
 		}
 	}
@@ -2531,7 +1871,7 @@ func (s *Storage) GetOrders(ctx context.Context, filter OrderFilter) ([]model.Or
 			queryArgs = append(queryArgs, filter.Offset)
 		}
 	} else if filter.Offset > 0 {
-		selectQuery += " LIMIT -1 OFFSET ?"
+		selectQuery += " LIMIT 9223372036854775807 OFFSET ?"
 		queryArgs = append(queryArgs, filter.Offset)
 	}
 
@@ -2687,29 +2027,29 @@ func (s *Storage) GetItems(ctx context.Context, filter ItemFilter) ([]model.Norm
 		}
 		custConds := make([]string, len(patterns))
 		for i, p := range patterns {
-			custConds[i] = "customer LIKE ?"
-			args = append(args, p)
+			custConds[i] = "wh_lower(customer) LIKE wh_lower(?) ESCAPE '^'"
+			args = append(args, escapeLike(p))
 		}
 		conditions = append(conditions, "("+strings.Join(custConds, " OR ")+")")
 	}
 	if filter.NamaBarang != "" {
-		conditions = append(conditions, "nama_barang LIKE ?")
-		args = append(args, "%"+filter.NamaBarang+"%")
+		conditions = append(conditions, "wh_lower(nama_barang) LIKE wh_lower(?) ESCAPE '^'")
+		args = append(args, escapeLike("%"+filter.NamaBarang+"%"))
 	}
 	if filter.StatusOrder != "" {
-		conditions = append(conditions, "UPPER(TRIM(status_order)) = UPPER(TRIM(?))")
+		conditions = append(conditions, "wh_upper(TRIM(status_order)) = wh_upper(TRIM(?))")
 		args = append(args, filter.StatusOrder)
 	}
 	if filter.StatusBarangOther || strings.EqualFold(filter.StatusBarang, "other") {
-		conditions = append(conditions, "TRIM(COALESCE(status_barang, '')) != '' AND UPPER(TRIM(status_barang)) NOT IN ('PROSES ORDER', 'STOK GUDANG', 'STOK KOSONG', 'DELIVERY VENDOR', 'DONE')")
+		conditions = append(conditions, "TRIM(COALESCE(status_barang, '')) != '' AND wh_upper(TRIM(status_barang)) NOT IN ('PROSES ORDER', 'STOK GUDANG', 'STOK KOSONG', 'DELIVERY VENDOR', 'DONE')")
 	} else if filter.StatusBarang != "" && !strings.EqualFold(filter.StatusBarang, "all") {
-		conditions = append(conditions, "UPPER(TRIM(status_barang)) = UPPER(TRIM(?))")
+		conditions = append(conditions, "wh_upper(TRIM(status_barang)) = wh_upper(TRIM(?))")
 		args = append(args, strings.TrimSpace(filter.StatusBarang))
 	}
 	if filter.ReadyToDispatch {
-		conditions = append(conditions, "UPPER(TRIM(COALESCE(status_barang, ''))) = 'STOK GUDANG'")
-		conditions = append(conditions, "UPPER(TRIM(COALESCE(status_order, ''))) NOT IN ('SELESAI', 'COMPLETED', 'BATAL', 'CANCEL', 'PENDING')")
-		conditions = append(conditions, "(CASE WHEN TRIM(COALESCE(belum_terkirim, '')) != '' THEN CAST(belum_terkirim AS REAL) > 0 ELSE (CAST(COALESCE(jumlah, '0') AS REAL) - CAST(COALESCE(jumlah_terkirim, '0') AS REAL)) > 0 END)")
+		conditions = append(conditions, "wh_upper(TRIM(COALESCE(status_barang, ''))) = 'STOK GUDANG'")
+		conditions = append(conditions, "wh_upper(TRIM(COALESCE(status_order, ''))) NOT IN ('SELESAI', 'COMPLETED', 'BATAL', 'CANCEL', 'PENDING')")
+		conditions = append(conditions, s.positiveRemainingSQL())
 	}
 
 	date := filter.Date
@@ -2755,7 +2095,7 @@ func (s *Storage) GetItems(ctx context.Context, filter ItemFilter) ([]model.Norm
 		       tanggal_pengiriman, lead_time_pengiriman, jumlah_terkirim, belum_terkirim,
 		       status_order, status_barang, keterangan, catatan
 		FROM items
-	` + whereClause + " ORDER BY " + itemSortSQL(filter.Sort, filter.Order)
+	` + whereClause + " ORDER BY " + s.itemSortSQL(filter.Sort, filter.Order)
 
 	queryArgs := append([]any{}, args...)
 	if filter.Limit > 0 {
@@ -2766,7 +2106,7 @@ func (s *Storage) GetItems(ctx context.Context, filter ItemFilter) ([]model.Norm
 			queryArgs = append(queryArgs, filter.Offset)
 		}
 	} else if filter.Offset > 0 {
-		selectQuery += " LIMIT -1 OFFSET ?"
+		selectQuery += " LIMIT 9223372036854775807 OFFSET ?"
 		queryArgs = append(queryArgs, filter.Offset)
 	}
 
@@ -2813,18 +2153,18 @@ func (s *Storage) GetDeliveries(ctx context.Context, filter DeliveryFilter) ([]D
 		}
 		custConds := make([]string, len(patterns))
 		for i, p := range patterns {
-			custConds[i] = "i.customer LIKE ?"
-			args = append(args, p)
+			custConds[i] = "wh_lower(i.customer) LIKE wh_lower(?) ESCAPE '^'"
+			args = append(args, escapeLike(p))
 		}
 		conditions = append(conditions, "("+strings.Join(custConds, " OR ")+")")
 	}
 	if filter.NamaBarang != "" {
-		conditions = append(conditions, "i.nama_barang LIKE ?")
-		args = append(args, "%"+filter.NamaBarang+"%")
+		conditions = append(conditions, "wh_lower(i.nama_barang) LIKE wh_lower(?) ESCAPE '^'")
+		args = append(args, escapeLike("%"+filter.NamaBarang+"%"))
 	}
 	if filter.StatusOrder != "" {
-		conditions = append(conditions, "i.status_order LIKE ?")
-		args = append(args, "%"+filter.StatusOrder+"%")
+		conditions = append(conditions, "wh_lower(i.status_order) LIKE wh_lower(?) ESCAPE '^'")
+		args = append(args, escapeLike("%"+filter.StatusOrder+"%"))
 	}
 
 	date := filter.Date
@@ -2832,13 +2172,13 @@ func (s *Storage) GetDeliveries(ctx context.Context, filter DeliveryFilter) ([]D
 		date = filter.Tanggal
 	}
 	if date != "" {
-		dateConds := []string{"d.delivery_date LIKE ?", "i.tanggal LIKE ?"}
-		args = append(args, "%"+date+"%", "%"+date+"%")
+		dateConds := []string{"d.delivery_date LIKE ? ESCAPE '^'", "i.tanggal LIKE ? ESCAPE '^'"}
+		args = append(args, escapeLike("%"+date+"%"), escapeLike("%"+date+"%"))
 		if parsed := model.ParseDate(date); !parsed.IsZero() {
 			isoDate := parsed.Format("2006-01-02")
 			if isoDate != date {
-				dateConds = append(dateConds, "d.delivery_date LIKE ?", "i.tanggal LIKE ?")
-				args = append(args, "%"+isoDate+"%", "%"+isoDate+"%")
+				dateConds = append(dateConds, "d.delivery_date LIKE ? ESCAPE '^'", "i.tanggal LIKE ? ESCAPE '^'")
+				args = append(args, escapeLike("%"+isoDate+"%"), escapeLike("%"+isoDate+"%"))
 			}
 		}
 		conditions = append(conditions, "("+strings.Join(dateConds, " OR ")+")")
@@ -2890,7 +2230,7 @@ func (s *Storage) GetDeliveries(ctx context.Context, filter DeliveryFilter) ([]D
 			queryArgs = append(queryArgs, filter.Offset)
 		}
 	} else if filter.Offset > 0 {
-		selectQuery += " LIMIT -1 OFFSET ?"
+		selectQuery += " LIMIT 9223372036854775807 OFFSET ?"
 		queryArgs = append(queryArgs, filter.Offset)
 	}
 
@@ -2934,15 +2274,15 @@ func (s *Storage) GetDeliveryStats(ctx context.Context) (*DeliveryStats, error) 
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
 			COUNT(d.id),
-			COALESCE(SUM(CASE WHEN UPPER(TRIM(i.status_order)) IN ('SELESAI', 'COMPLETED')
+			COALESCE(SUM(CASE WHEN wh_upper(TRIM(i.status_order)) IN ('SELESAI', 'COMPLETED')
 				AND (TRIM(i.belum_terkirim) = '0' OR TRIM(i.belum_terkirim) = '')
 				THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN UPPER(TRIM(i.status_order)) NOT IN ('SELESAI', 'COMPLETED')
+			COALESCE(SUM(CASE WHEN wh_upper(TRIM(i.status_order)) NOT IN ('SELESAI', 'COMPLETED')
 				OR (TRIM(i.belum_terkirim) != '0' AND TRIM(i.belum_terkirim) != '')
 				THEN 1 ELSE 0 END), 0),
 			COALESCE(AVG(CASE
-				WHEN TRIM(i.lead_time_pengiriman) != '' AND CAST(i.lead_time_pengiriman AS REAL) >= 0
-				THEN CAST(i.lead_time_pengiriman AS REAL)
+				WHEN TRIM(i.lead_time_pengiriman) != '' AND `+s.realSQL("i.lead_time_pengiriman")+` >= 0
+				THEN `+s.realSQL("i.lead_time_pengiriman")+`
 			END), 0)
 		FROM deliveries d
 		JOIN items i ON d.item_id = i.id
@@ -2986,9 +2326,10 @@ func (s *Storage) GetDashboardSummary(ctx context.Context, from, to string) (*Da
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close dashboard item statuses: %w", err)
 	}
+	day := s.orderDaySQL("tanggal")
 	dailyRows, err := s.db.QueryContext(ctx, `
-		SELECT date(tanggal), COUNT(*) FROM orders WHERE tanggal >= ? AND tanggal <= ?
-		GROUP BY date(tanggal) ORDER BY date(tanggal) ASC
+		SELECT `+day+`, COUNT(*) FROM orders WHERE tanggal >= ? AND tanggal <= ?
+		GROUP BY `+day+` ORDER BY `+day+` ASC
 	`, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query dashboard daily orders: %w", err)
@@ -3014,15 +2355,15 @@ func (s *Storage) GetDashboardOperations(ctx context.Context) (*DashboardOperati
 	query := `
 		SELECT
 			(SELECT COUNT(DISTINCT id) FROM orders WHERE id IN (
-				SELECT DISTINCT order_id FROM items WHERE UPPER(TRIM(COALESCE(status_order, ''))) = 'BELUM SELESAI'
+				SELECT DISTINCT order_id FROM items WHERE wh_upper(TRIM(COALESCE(status_order, ''))) = 'BELUM SELESAI'
 			)),
 			(SELECT COUNT(*) FROM items
-			 WHERE UPPER(TRIM(COALESCE(status_barang, ''))) = 'STOK GUDANG'
-			   AND UPPER(TRIM(COALESCE(status_order, ''))) NOT IN ('SELESAI', 'COMPLETED', 'BATAL', 'CANCEL', 'PENDING')
-			   AND (CASE WHEN TRIM(COALESCE(belum_terkirim, '')) != '' THEN CAST(belum_terkirim AS REAL) > 0 ELSE (CAST(COALESCE(jumlah, '0') AS REAL) - CAST(COALESCE(jumlah_terkirim, '0') AS REAL)) > 0 END)
+			 WHERE wh_upper(TRIM(COALESCE(status_barang, ''))) = 'STOK GUDANG'
+			   AND wh_upper(TRIM(COALESCE(status_order, ''))) NOT IN ('SELESAI', 'COMPLETED', 'BATAL', 'CANCEL', 'PENDING')
+			   AND ` + s.positiveRemainingSQL() + `
 			),
 			(SELECT COUNT(*) FROM delivery_runs
-			 WHERE UPPER(TRIM(COALESCE(status, ''))) IN ('PLANNED', 'PICKING', 'READY', 'DISPATCHED')
+			 WHERE wh_upper(TRIM(COALESCE(status, ''))) IN ('PLANNED', 'PICKING', 'READY', 'DISPATCHED')
 			)
 	`
 	if err := s.db.QueryRowContext(ctx, query).Scan(
@@ -3403,7 +2744,7 @@ func (s *Storage) GetSyncHistory(ctx context.Context, limit, offset int) ([]Sync
 			args = append(args, offset)
 		}
 	} else if offset > 0 {
-		query += " LIMIT -1 OFFSET ?"
+		query += " LIMIT 9223372036854775807 OFFSET ?"
 		args = append(args, offset)
 	}
 
@@ -3445,8 +2786,8 @@ func (s *Storage) GetCustomers(ctx context.Context, search, area string, limit, 
 		}
 		custConds := make([]string, len(patterns))
 		for i, p := range patterns {
-			custConds[i] = "o.customer LIKE ?"
-			args = append(args, p)
+			custConds[i] = "wh_lower(o.customer) LIKE wh_lower(?) ESCAPE '^'"
+			args = append(args, escapeLike(p))
 		}
 		conditions = append(conditions, "("+strings.Join(custConds, " OR ")+")")
 	}
@@ -3456,8 +2797,8 @@ func (s *Storage) GetCustomers(ctx context.Context, search, area string, limit, 
 			trimmedArea = norm
 		}
 		if trimmedArea != "" && trimmedArea != "-" {
-			conditions = append(conditions, "LOWER(o.area) LIKE ?")
-			args = append(args, "%"+strings.ToLower(trimmedArea)+"%")
+			conditions = append(conditions, "wh_lower(o.area) LIKE wh_lower(?) ESCAPE '^'")
+			args = append(args, escapeLike("%"+strings.ToLower(trimmedArea)+"%"))
 		}
 	}
 
@@ -3479,7 +2820,7 @@ func (s *Storage) GetCustomers(ctx context.Context, search, area string, limit, 
 		       COALESCE(MAX(cl.address), ''), COALESCE(MAX(cl.recipient_name), ''), COALESCE(MAX(cl.recipient_phone), '')
 		FROM orders o
 		LEFT JOIN items i ON i.order_id = o.id
-		LEFT JOIN customer_locations cl ON cl.customer = o.customer COLLATE NOCASE
+		LEFT JOIN customer_locations cl ON wh_lower(cl.customer) = wh_lower(o.customer)
 	` + whereClause + " GROUP BY o.customer ORDER BY total_orders DESC"
 	queryArgs := append([]any{}, args...)
 	if limit > 0 {
@@ -3490,7 +2831,7 @@ func (s *Storage) GetCustomers(ctx context.Context, search, area string, limit, 
 			queryArgs = append(queryArgs, offset)
 		}
 	} else if offset > 0 {
-		query += " LIMIT -1 OFFSET ?"
+		query += " LIMIT 9223372036854775807 OFFSET ?"
 		queryArgs = append(queryArgs, offset)
 	}
 
@@ -3592,8 +2933,8 @@ func (s *Storage) GetCustomerByName(ctx context.Context, name string) (*Customer
 		       COALESCE(MAX(cl.address), ''), COALESCE(MAX(cl.recipient_name), ''), COALESCE(MAX(cl.recipient_phone), '')
 		FROM orders o
 		LEFT JOIN items i ON i.order_id = o.id
-		LEFT JOIN customer_locations cl ON cl.customer = o.customer COLLATE NOCASE
-		WHERE o.customer = ? COLLATE NOCASE
+		LEFT JOIN customer_locations cl ON wh_lower(cl.customer) = wh_lower(o.customer)
+		WHERE wh_lower(o.customer) = wh_lower(?)
 	`, trimmed).Scan(&cs.Name, &cs.Area, &cs.TotalOrders, &cs.TotalItems, &cs.LastOrderDate, &lat, &lng, &addr, &recName, &recPhone)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query customer: %w", err)
@@ -3621,7 +2962,7 @@ func (s *Storage) GetCustomerByName(ctx context.Context, name string) (*Customer
 	sRows, err := s.db.QueryContext(ctx, `
 		SELECT status_order, COUNT(*)
 		FROM items
-		WHERE customer = ? COLLATE NOCASE AND status_order != ''
+		WHERE wh_lower(customer) = wh_lower(?) AND status_order != ''
 		GROUP BY status_order
 	`, trimmed)
 	if err != nil {
@@ -3664,11 +3005,11 @@ func (s *Storage) SetAppSetting(ctx context.Context, key, value string) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO app_settings (key, value, updated_at)
-		VALUES (?, ?, datetime('now'))
+		VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET
 			value = excluded.value,
-			updated_at = datetime('now')
-	`, trimmedKey, value)
+			updated_at = excluded.updated_at
+	`, trimmedKey, value, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("failed to set app setting %q: %w", trimmedKey, err)
 	}
@@ -3712,7 +3053,7 @@ func (s *Storage) SetAppSettings(ctx context.Context, settings map[string]string
 	if len(settings) == 0 {
 		return nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin app settings transaction: %w", err)
 	}
@@ -3720,22 +3061,23 @@ func (s *Storage) SetAppSettings(ctx context.Context, settings map[string]string
 
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO app_settings (key, value, updated_at)
-		VALUES (?, ?, datetime('now'))
+		VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET
 			value = excluded.value,
-			updated_at = datetime('now')
+			updated_at = excluded.updated_at
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare app setting upsert: %w", err)
 	}
 	defer stmt.Close()
+	now := time.Now().UTC()
 
 	for k, v := range settings {
 		trimmedKey := strings.TrimSpace(k)
 		if trimmedKey == "" {
 			return &ValidationError{Message: "setting key cannot be empty"}
 		}
-		if _, err := stmt.ExecContext(ctx, trimmedKey, v); err != nil {
+		if _, err := stmt.ExecContext(ctx, trimmedKey, v, now); err != nil {
 			return fmt.Errorf("failed to set app setting %q: %w", trimmedKey, err)
 		}
 	}
@@ -3825,17 +3167,17 @@ func (s *Storage) SearchAll(ctx context.Context, query string, categories Search
 		},
 	}
 
-	likePattern := "%" + query + "%"
+	likePattern := escapeLike("%" + query + "%")
 	custPatterns, _ := s.customerMatchPatterns(ctx, query)
 	if len(custPatterns) == 0 {
-		custPatterns = []string{likePattern}
+		custPatterns = []string{"%" + query + "%"}
 	}
 
 	var custConds []string
 	var custArgs []any
 	for _, p := range custPatterns {
-		custConds = append(custConds, "customer LIKE ?")
-		custArgs = append(custArgs, p)
+		custConds = append(custConds, "wh_lower(customer) LIKE wh_lower(?) ESCAPE '^'")
+		custArgs = append(custArgs, escapeLike(p))
 	}
 	custClause := "(" + strings.Join(custConds, " OR ") + ")"
 
@@ -3843,7 +3185,7 @@ func (s *Storage) SearchAll(ctx context.Context, query string, categories Search
 	if categories&SearchOrdersCategory != 0 {
 		countQuery := fmt.Sprintf(`
 			SELECT COUNT(*) FROM orders
-			WHERE %s OR id IN (SELECT DISTINCT order_id FROM items WHERE nama_barang LIKE ?)
+			WHERE %s OR id IN (SELECT DISTINCT order_id FROM items WHERE wh_lower(nama_barang) LIKE wh_lower(?) ESCAPE '^')
 		`, custClause)
 		countArgs := append(append([]any{}, custArgs...), likePattern)
 		_ = s.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&result.Orders.Total)
@@ -3851,7 +3193,7 @@ func (s *Storage) SearchAll(ctx context.Context, query string, categories Search
 		if result.Orders.Total > 0 {
 			ordersQuery := fmt.Sprintf(`
 				SELECT id, customer, tanggal FROM orders
-				WHERE %s OR id IN (SELECT DISTINCT order_id FROM items WHERE nama_barang LIKE ?)
+				WHERE %s OR id IN (SELECT DISTINCT order_id FROM items WHERE wh_lower(nama_barang) LIKE wh_lower(?) ESCAPE '^')
 				ORDER BY id LIMIT ?
 			`, custClause)
 			queryArgs := append(append(append([]any{}, custArgs...), likePattern), limit)
@@ -3870,7 +3212,7 @@ func (s *Storage) SearchAll(ctx context.Context, query string, categories Search
 					ordID := result.Orders.Results[idx].ID
 					iRows, iErr := s.db.QueryContext(ctx, `
 						SELECT DISTINCT nama_barang FROM items
-						WHERE order_id = ? AND nama_barang LIKE ? LIMIT 5
+						WHERE order_id = ? AND wh_lower(nama_barang) LIKE wh_lower(?) ESCAPE '^' LIMIT 5
 					`, ordID, likePattern)
 					if iErr == nil {
 						for iRows.Next() {
@@ -3890,7 +3232,7 @@ func (s *Storage) SearchAll(ctx context.Context, query string, categories Search
 	if categories&SearchItemsCategory != 0 {
 		countQuery := fmt.Sprintf(`
 			SELECT COUNT(*) FROM items
-			WHERE nama_barang LIKE ? OR %s
+			WHERE wh_lower(nama_barang) LIKE wh_lower(?) ESCAPE '^' OR %s
 		`, custClause)
 		countArgs := append([]any{likePattern}, custArgs...)
 		_ = s.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&result.Items.Total)
@@ -3899,8 +3241,8 @@ func (s *Storage) SearchAll(ctx context.Context, query string, categories Search
 			itemsQuery := fmt.Sprintf(`
 				SELECT row_index, customer, nama_barang, jumlah, status_order
 				FROM items
-				WHERE nama_barang LIKE ? OR %s
-				ORDER BY row_index LIMIT ?
+				WHERE wh_lower(nama_barang) LIKE wh_lower(?) ESCAPE '^' OR %s
+				ORDER BY row_index ASC NULLS FIRST LIMIT ?
 			`, custClause)
 			queryArgs := append(append([]any{likePattern}, custArgs...), limit)
 			iRows, err := s.db.QueryContext(ctx, itemsQuery, queryArgs...)
@@ -3987,7 +3329,7 @@ func (s *Storage) UpsertUser(ctx context.Context, email, name, picture string) (
 	query := `
 		INSERT INTO users (email, name, picture, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(email) DO UPDATE SET
+		ON CONFLICT(wh_lower(email)) DO UPDATE SET
 			name = excluded.name,
 			picture = excluded.picture,
 			updated_at = excluded.updated_at
@@ -4007,7 +3349,7 @@ func (s *Storage) GetUserByEmail(ctx context.Context, email string) (*model.User
 	row := s.db.QueryRowContext(ctx, `
 		SELECT u.id, u.email, u.name, u.picture, r.name, u.locale, u.created_at, u.updated_at
 		FROM users u JOIN roles r ON r.id = u.role_id
-		WHERE u.email = ? COLLATE NOCASE
+		WHERE wh_lower(u.email) = wh_lower(?)
 	`, trimmedEmail)
 
 	var u model.User
@@ -4031,7 +3373,7 @@ func (s *Storage) UpdateUserLocale(ctx context.Context, email, locale string) er
 		return fmt.Errorf("invalid locale %q: must be en or id", locale)
 	}
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx, `UPDATE users SET locale = ?, updated_at = ? WHERE email = ? COLLATE NOCASE`, trimmedLocale, now, trimmedEmail)
+	res, err := s.db.ExecContext(ctx, `UPDATE users SET locale = ?, updated_at = ? WHERE wh_lower(email) = wh_lower(?)`, trimmedLocale, now, trimmedEmail)
 	if err != nil {
 		return fmt.Errorf("failed to update user locale: %w", err)
 	}
@@ -4048,7 +3390,7 @@ func (s *Storage) UpdateUserLocale(ctx context.Context, email, locale string) er
 // ClearData atomically clears items, orders, deliveries, and sync_history.
 // Customer aliases, users, roles, and workday policies are preserved.
 func (s *Storage) ClearData(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -4120,7 +3462,7 @@ func (s *Storage) SetWorkdayPolicy(ctx context.Context, effectiveFrom string, wo
 		return fmt.Errorf("failed to marshal work days: %w", err)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -4131,11 +3473,11 @@ func (s *Storage) SetWorkdayPolicy(ctx context.Context, effectiveFrom string, wo
 	// Upsert the policy for effectiveFrom; replaces existing rule for the same date
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO workday_policies (effective_from, work_days, changed_at)
-		VALUES (?, ?, datetime('now'))
+		VALUES (?, ?, ?)
 		ON CONFLICT(effective_from) DO UPDATE SET
 			work_days = excluded.work_days,
 			changed_at = excluded.changed_at
-	`, trimmedEffective, string(workDaysJSON))
+	`, trimmedEffective, string(workDaysJSON), time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("failed to upsert workday policy: %w", err)
 	}
@@ -4316,7 +3658,7 @@ func (s *Storage) GetLabelLayoutPresets(ctx context.Context) ([]model.LabelLayou
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, label_layout, created_at, updated_at
 		FROM label_layout_presets
-		ORDER BY name COLLATE NOCASE
+		ORDER BY wh_lower(name)
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query label layout presets: %w", err)
@@ -4339,16 +3681,12 @@ func (s *Storage) GetLabelLayoutPresets(ctx context.Context) ([]model.LabelLayou
 
 // CreateLabelLayoutPreset creates a reusable label element arrangement.
 func (s *Storage) CreateLabelLayoutPreset(ctx context.Context, preset model.LabelLayoutPreset) (int64, error) {
-	result, err := s.db.ExecContext(ctx,
-		`INSERT INTO label_layout_presets (name, label_layout) VALUES (?, ?)`,
+	id, err := s.db.insertID(ctx,
+		`INSERT INTO label_layout_presets (name, label_layout) VALUES (?, ?) RETURNING id`,
 		preset.Name, preset.LabelLayout,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert label layout preset: %w", err)
-	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get label layout preset ID: %w", err)
 	}
 	return id, nil
 }
@@ -4357,9 +3695,9 @@ func (s *Storage) CreateLabelLayoutPreset(ctx context.Context, preset model.Labe
 func (s *Storage) UpdateLabelLayoutPreset(ctx context.Context, id int64, preset model.LabelLayoutPreset) error {
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE label_layout_presets
-		SET name = ?, label_layout = ?, updated_at = datetime('now')
+		SET name = ?, label_layout = ?, updated_at = ?
 		WHERE id = ?
-	`, preset.Name, preset.LabelLayout, id)
+	`, preset.Name, preset.LabelLayout, time.Now().UTC(), id)
 	if err != nil {
 		return fmt.Errorf("failed to update label layout preset %d: %w", id, err)
 	}
@@ -4449,7 +3787,7 @@ func (s *Storage) GetPageDesigns(ctx context.Context) ([]model.PageDesign, error
                gap_x_mm, gap_y_mm, margin_top_mm, margin_left_mm,
                is_audit_sheet, label_layout, settings_json, created_at, updated_at
         FROM page_designs
-        ORDER BY name COLLATE NOCASE
+        ORDER BY wh_lower(name)
     `
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -4536,7 +3874,7 @@ func (s *Storage) CreatePageDesign(ctx context.Context, d model.PageDesign) (int
             label_width_mm, label_height_mm, cols, rows,
             gap_x_mm, gap_y_mm, margin_top_mm, margin_left_mm,
             is_audit_sheet, label_layout, settings_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
     `
 	isAuditSheetInt := 0
 	if d.IsAuditSheet {
@@ -4546,7 +3884,7 @@ func (s *Storage) CreatePageDesign(ctx context.Context, d model.PageDesign) (int
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx, query,
+	id, err := s.db.insertID(ctx, query,
 		d.Name, d.Paper, d.PaperWidthMM, d.PaperHeightMM,
 		d.LabelWidthMM, d.LabelHeightMM, d.Cols, d.Rows,
 		d.GapXMM, d.GapYMM, d.MarginTopMM, d.MarginLeftMM,
@@ -4554,10 +3892,6 @@ func (s *Storage) CreatePageDesign(ctx context.Context, d model.PageDesign) (int
 	)
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert page design: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get page design insert id: %w", err)
 	}
 	return id, nil
 }
@@ -4569,7 +3903,7 @@ func (s *Storage) UpdatePageDesign(ctx context.Context, id int64, d model.PageDe
             name = ?, paper = ?, paper_width_mm = ?, paper_height_mm = ?,
             label_width_mm = ?, label_height_mm = ?, cols = ?, rows = ?,
             gap_x_mm = ?, gap_y_mm = ?, margin_top_mm = ?, margin_left_mm = ?,
-            is_audit_sheet = ?, label_layout = ?, settings_json = ?, updated_at = datetime('now')
+            is_audit_sheet = ?, label_layout = ?, settings_json = ?, updated_at = ?
         WHERE id = ?
     `
 	isAuditSheetInt := 0
@@ -4584,7 +3918,7 @@ func (s *Storage) UpdatePageDesign(ctx context.Context, id int64, d model.PageDe
 		d.Name, d.Paper, d.PaperWidthMM, d.PaperHeightMM,
 		d.LabelWidthMM, d.LabelHeightMM, d.Cols, d.Rows,
 		d.GapXMM, d.GapYMM, d.MarginTopMM, d.MarginLeftMM,
-		isAuditSheetInt, d.LabelLayout, settingsJSON, id,
+		isAuditSheetInt, d.LabelLayout, settingsJSON, time.Now().UTC(), id,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update page design %d: %w", id, err)
@@ -4625,13 +3959,13 @@ func (s *Storage) GetDeliveryCandidateOrders(ctx context.Context) ([]model.Order
 		FROM orders
 		WHERE id IN (
 			SELECT DISTINCT order_id FROM items
-			WHERE UPPER(TRIM(COALESCE(status_order, ''))) NOT IN ('SELESAI', 'COMPLETED', 'BATAL', 'CANCEL')
+			WHERE wh_upper(TRIM(COALESCE(status_order, ''))) NOT IN ('SELESAI', 'COMPLETED', 'BATAL', 'CANCEL')
 		)
 		ORDER BY
 			CASE WHEN TRIM(COALESCE(area, '')) = '' THEN 1 ELSE 0 END,
-			area COLLATE NOCASE ASC,
-			tanggal ASC,
-			customer COLLATE NOCASE ASC,
+			wh_lower(area) ASC NULLS FIRST,
+			tanggal ASC NULLS FIRST,
+			wh_lower(customer) ASC NULLS FIRST,
 			id ASC
 	`
 	rows, err := s.db.QueryContext(ctx, query)
@@ -4726,7 +4060,7 @@ func (s *Storage) GetDeliveryDrivers(ctx context.Context) ([]model.DeliveryDrive
 	query := `
 		SELECT id, name, phone, vehicle, active, created_at, updated_at
 		FROM delivery_drivers
-		ORDER BY active DESC, name COLLATE NOCASE ASC
+		ORDER BY active DESC, wh_lower(name) ASC
 	`
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -4761,19 +4095,14 @@ func (s *Storage) CreateDeliveryDriver(ctx context.Context, d model.DeliveryDriv
 	}
 	query := `
 		INSERT INTO delivery_drivers (name, phone, vehicle, active)
-		VALUES (?, ?, ?, ?)
+		VALUES (?, ?, ?, ?) RETURNING id
 	`
-	res, err := s.db.ExecContext(ctx, query, strings.TrimSpace(d.Name), strings.TrimSpace(d.Phone), strings.TrimSpace(d.Vehicle), activeInt)
+	id, err := s.db.insertID(ctx, query, strings.TrimSpace(d.Name), strings.TrimSpace(d.Phone), strings.TrimSpace(d.Vehicle), activeInt)
 	if err != nil {
-		var sqliteErr *sqlite.Error
-		if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		if isUniqueViolation(err) {
 			return 0, fmt.Errorf("failed to insert delivery driver: %w: %w", ErrDuplicateDriver, err)
 		}
 		return 0, fmt.Errorf("failed to insert delivery driver: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get delivery driver insert id: %w", err)
 	}
 	return id, nil
 }
@@ -4786,13 +4115,12 @@ func (s *Storage) UpdateDeliveryDriver(ctx context.Context, id int64, d model.De
 	}
 	query := `
 		UPDATE delivery_drivers
-		SET name = ?, phone = ?, vehicle = ?, active = ?, updated_at = datetime('now')
+		SET name = ?, phone = ?, vehicle = ?, active = ?, updated_at = ?
 		WHERE id = ?
 	`
-	res, err := s.db.ExecContext(ctx, query, strings.TrimSpace(d.Name), strings.TrimSpace(d.Phone), strings.TrimSpace(d.Vehicle), activeInt, id)
+	res, err := s.db.ExecContext(ctx, query, strings.TrimSpace(d.Name), strings.TrimSpace(d.Phone), strings.TrimSpace(d.Vehicle), activeInt, time.Now().UTC(), id)
 	if err != nil {
-		var sqliteErr *sqlite.Error
-		if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		if isUniqueViolation(err) {
 			return fmt.Errorf("failed to update delivery driver %d: %w: %w", id, ErrDuplicateDriver, err)
 		}
 		return fmt.Errorf("failed to update delivery driver %d: %w", id, err)
@@ -4866,17 +4194,17 @@ func (s *Storage) GetDeliveryRuns(ctx context.Context, filter DeliveryRunFilter)
 		args = append(args, strings.TrimSpace(filter.DeliveryDate))
 	}
 	if filter.Status != "" {
-		conds = append(conds, "UPPER(TRIM(status)) = UPPER(TRIM(?))")
+		conds = append(conds, "wh_upper(TRIM(status)) = wh_upper(TRIM(?))")
 		args = append(args, strings.TrimSpace(filter.Status))
 	}
 	if filter.DriverName != "" {
-		conds = append(conds, "LOWER(driver_name) LIKE ?")
-		args = append(args, "%"+strings.ToLower(strings.TrimSpace(filter.DriverName))+"%")
+		conds = append(conds, "wh_lower(driver_name) LIKE wh_lower(?) ESCAPE '^'")
+		args = append(args, escapeLike("%"+strings.ToLower(strings.TrimSpace(filter.DriverName))+"%"))
 	}
 	if filter.Area != "" {
 		cleanArea := strings.ToLower(strings.TrimSpace(filter.Area))
-		conds = append(conds, "(LOWER(areas) LIKE ? OR id IN (SELECT DISTINCT run_id FROM delivery_run_items WHERE LOWER(area) LIKE ?))")
-		args = append(args, "%"+cleanArea+"%", "%"+cleanArea+"%")
+		conds = append(conds, "(wh_lower(areas) LIKE wh_lower(?) ESCAPE '^' OR id IN (SELECT DISTINCT run_id FROM delivery_run_items WHERE wh_lower(area) LIKE wh_lower(?) ESCAPE '^'))")
+		args = append(args, escapeLike("%"+cleanArea+"%"), escapeLike("%"+cleanArea+"%"))
 	}
 
 	whereClause := ""
@@ -5038,7 +4366,7 @@ func (s *Storage) GetDeliveryRunByID(ctx context.Context, id int64) (*model.Deli
 
 // CreateDeliveryRun inserts a new delivery run and its items in an atomic transaction.
 func (s *Storage) CreateDeliveryRun(ctx context.Context, run model.DeliveryRun) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -5054,16 +4382,13 @@ func (s *Storage) CreateDeliveryRun(ctx context.Context, run model.DeliveryRun) 
 		return 0, fmt.Errorf("failed to marshal areas: %w", err)
 	}
 
-	res, err := tx.ExecContext(ctx, `
+	var runID int64
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO delivery_runs (title, driver_id, driver_name, areas, delivery_date, status, notes)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, strings.TrimSpace(run.Title), run.DriverID, strings.TrimSpace(run.DriverName), string(areasJSON), strings.TrimSpace(run.DeliveryDate), status, strings.TrimSpace(run.Notes))
+		VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+	`, strings.TrimSpace(run.Title), run.DriverID, strings.TrimSpace(run.DriverName), string(areasJSON), strings.TrimSpace(run.DeliveryDate), status, strings.TrimSpace(run.Notes)).Scan(&runID)
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert delivery run: %w", err)
-	}
-	runID, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get run insert id: %w", err)
 	}
 
 	stmt, err := tx.PrepareContext(ctx, `
@@ -5107,7 +4432,7 @@ func (s *Storage) CreateDeliveryRun(ctx context.Context, run model.DeliveryRun) 
 // UpdateDeliveryRun updates an existing delivery run and replaces its items in an atomic transaction.
 // It preserves previous picked statuses for items matching existing source keys.
 func (s *Storage) UpdateDeliveryRun(ctx context.Context, id int64, run model.DeliveryRun) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -5195,9 +4520,9 @@ func (s *Storage) UpdateDeliveryRun(ctx context.Context, id int64, run model.Del
 	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE delivery_runs
-		SET title = ?, driver_id = ?, driver_name = ?, areas = ?, delivery_date = ?, status = ?, notes = ?, updated_at = datetime('now')
+		SET title = ?, driver_id = ?, driver_name = ?, areas = ?, delivery_date = ?, status = ?, notes = ?, updated_at = ?
 		WHERE id = ?
-	`, strings.TrimSpace(run.Title), run.DriverID, strings.TrimSpace(run.DriverName), string(areasJSON), strings.TrimSpace(run.DeliveryDate), status, strings.TrimSpace(run.Notes), id)
+	`, strings.TrimSpace(run.Title), run.DriverID, strings.TrimSpace(run.DriverName), string(areasJSON), strings.TrimSpace(run.DeliveryDate), status, strings.TrimSpace(run.Notes), time.Now().UTC(), id)
 	if err != nil {
 		return fmt.Errorf("failed to update delivery run: %w", err)
 	}
@@ -5215,7 +4540,7 @@ func (s *Storage) UpdateDeliveryRun(ctx context.Context, id int64, run model.Del
 // UpdateDeliveryRunStatus updates the status of an existing delivery run.
 func (s *Storage) UpdateDeliveryRunStatus(ctx context.Context, id int64, status string) (*model.DeliveryRun, error) {
 	cleanStatus := strings.ToUpper(strings.TrimSpace(status))
-	res, err := s.db.ExecContext(ctx, "UPDATE delivery_runs SET status = ?, updated_at = datetime('now') WHERE id = ?", cleanStatus, id)
+	res, err := s.db.ExecContext(ctx, "UPDATE delivery_runs SET status = ?, updated_at = ? WHERE id = ?", cleanStatus, time.Now().UTC(), id)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update delivery run status: %w", err)
 	}
@@ -5235,7 +4560,7 @@ func (s *Storage) UpdateDeliveryRunDriver(ctx context.Context, id int64, driverI
 	if cleanName == "" {
 		cleanName = "Unassigned"
 	}
-	res, err := s.db.ExecContext(ctx, "UPDATE delivery_runs SET driver_id = ?, driver_name = ?, updated_at = datetime('now') WHERE id = ?", driverID, cleanName, id)
+	res, err := s.db.ExecContext(ctx, "UPDATE delivery_runs SET driver_id = ?, driver_name = ?, updated_at = ? WHERE id = ?", driverID, cleanName, time.Now().UTC(), id)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update delivery run driver: %w", err)
 	}
@@ -5252,17 +4577,18 @@ func (s *Storage) UpdateDeliveryRunDriver(ctx context.Context, id int64, driverI
 // ToggleDeliveryRunItemPicked toggles the picked status of an item within a delivery run,
 // updating picked_at and auto-transitioning the run status (PLANNED -> PICKING -> READY) if applicable.
 func (s *Storage) ToggleDeliveryRunItemPicked(ctx context.Context, runID, itemID int64, picked bool) (*model.DeliveryRun, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
+	now := time.Now().UTC()
 
 	pickedInt := 0
 	pickedAt := ""
 	if picked {
 		pickedInt = 1
-		pickedAt = time.Now().UTC().Format(time.RFC3339)
+		pickedAt = now.Format(time.RFC3339)
 	}
 
 	res, err := tx.ExecContext(ctx, `
@@ -5309,7 +4635,7 @@ func (s *Storage) ToggleDeliveryRunItemPicked(ctx context.Context, runID, itemID
 			newStatus = model.RunPlanned
 		}
 		if newStatus != currentUpper {
-			if _, err := tx.ExecContext(ctx, "UPDATE delivery_runs SET status = ?, updated_at = datetime('now') WHERE id = ?", string(newStatus), runID); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE delivery_runs SET status = ?, updated_at = ? WHERE id = ?", string(newStatus), now, runID); err != nil {
 				return nil, fmt.Errorf("failed to auto-update run status: %w", err)
 			}
 		}
@@ -5323,7 +4649,7 @@ func (s *Storage) ToggleDeliveryRunItemPicked(ctx context.Context, runID, itemID
 
 // DeleteDeliveryRun deletes a delivery run and its associated items.
 func (s *Storage) DeleteDeliveryRun(ctx context.Context, id int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -5398,12 +4724,12 @@ func (s *Storage) QueryDataloggerSessions(ctx context.Context, filter Datalogger
 	q := strings.TrimSpace(filter.Query)
 	var rows *sql.Rows
 	if q != "" {
-		like := "%" + strings.ToLower(q) + "%"
+		like := escapeLike("%" + strings.ToLower(q) + "%")
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT id, name, device_model, serial_number, record_count, start_time, end_time,
 			       temp_min, temp_max, has_humidity, created_at
 			FROM datalogger_sessions
-			WHERE LOWER(name) LIKE ? OR LOWER(device_model) LIKE ? OR LOWER(serial_number) LIKE ?
+			WHERE wh_lower(name) LIKE wh_lower(?) ESCAPE '^' OR wh_lower(device_model) LIKE wh_lower(?) ESCAPE '^' OR wh_lower(serial_number) LIKE wh_lower(?) ESCAPE '^'
 			ORDER BY created_at DESC, id DESC
 		`, like, like, like)
 	} else {
@@ -5654,25 +4980,22 @@ func (s *Storage) CreateDataloggerSession(ctx context.Context, session *model.Da
 		hasHumInt = 1
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("failed to begin datalogger session transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx, `
+	var sessionID int64
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO datalogger_sessions (
 			name, device_model, serial_number, record_count, start_time, end_time,
 			temp_min, temp_max, has_humidity
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
 	`, session.Name, session.DeviceModel, session.SerialNumber, session.RecordCount,
-		session.StartTime, session.EndTime, session.TempMin, session.TempMax, hasHumInt)
+		session.StartTime, session.EndTime, session.TempMin, session.TempMax, hasHumInt).Scan(&sessionID)
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert datalogger session: %w", err)
-	}
-	sessionID, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get datalogger session id: %w", err)
 	}
 
 	if len(records) > 0 {
@@ -5712,7 +5035,7 @@ func (s *Storage) CreateDataloggerSession(ctx context.Context, session *model.Da
 
 // DeleteDataloggerSession deletes a datalogger session and all its records in a transaction.
 func (s *Storage) DeleteDataloggerSession(ctx context.Context, id int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -5886,7 +5209,7 @@ func (s *Storage) GetDataloggerProfiles(ctx context.Context) ([]model.Datalogger
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, config_json, created_at, updated_at
 		FROM datalogger_profiles
-		ORDER BY name COLLATE NOCASE
+		ORDER BY wh_lower(name)
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query datalogger profiles: %w", err)
@@ -5919,20 +5242,15 @@ func (s *Storage) CreateDataloggerProfile(ctx context.Context, profile model.Dat
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO datalogger_profiles (name, config_json) VALUES (?, ?)`,
+	id, err := s.db.insertID(ctx,
+		`INSERT INTO datalogger_profiles (name, config_json) VALUES (?, ?) RETURNING id`,
 		profile.Name, configJSON,
 	)
 	if err != nil {
-		var sqliteErr *sqlite.Error
-		if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		if isUniqueViolation(err) {
 			return 0, fmt.Errorf("failed to insert datalogger profile: %w: %w", &ValidationError{Message: "profile name already exists"}, err)
 		}
 		return 0, fmt.Errorf("failed to insert datalogger profile: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get datalogger profile ID: %w", err)
 	}
 	return id, nil
 }
@@ -5945,12 +5263,11 @@ func (s *Storage) UpdateDataloggerProfile(ctx context.Context, id int64, profile
 	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE datalogger_profiles
-		SET name = ?, config_json = ?, updated_at = datetime('now')
+		SET name = ?, config_json = ?, updated_at = ?
 		WHERE id = ?
-	`, profile.Name, configJSON, id)
+	`, profile.Name, configJSON, time.Now().UTC(), id)
 	if err != nil {
-		var sqliteErr *sqlite.Error
-		if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		if isUniqueViolation(err) {
 			return fmt.Errorf("failed to update datalogger profile %d: %w: %w", id, &ValidationError{Message: "profile name already exists"}, err)
 		}
 		return fmt.Errorf("failed to update datalogger profile %d: %w", id, err)

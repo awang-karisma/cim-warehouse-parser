@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -24,6 +25,8 @@ import (
 type Config struct {
 	Port                           string        `mapstructure:"server_port" json:"port"`
 	DBPath                         string        `mapstructure:"db_path" json:"db_path"`
+	DBDriver                       string        `mapstructure:"db_driver" json:"db_driver"`
+	DatabaseURL                    string        `mapstructure:"database_url" json:"-"`
 	SyncInterval                   time.Duration `mapstructure:"sync_interval" json:"sync_interval"`
 	WorkHoursStart                 string        `mapstructure:"sync_work_hours_start" json:"work_hours_start"`
 	WorkHoursEnd                   string        `mapstructure:"sync_work_hours_end" json:"work_hours_end"`
@@ -61,6 +64,7 @@ func DefaultConfig() Config {
 	return Config{
 		Port:                           "8080",
 		DBPath:                         "data/warehouse.db",
+		DBDriver:                       "sqlite",
 		SyncInterval:                   15 * time.Minute,
 		WorkHoursStart:                 "08:00",
 		WorkHoursEnd:                   "17:00",
@@ -111,6 +115,8 @@ func Load(envFiles ...string) (*Config, error) {
 	defaults := DefaultConfig()
 	v.SetDefault("server_port", defaults.Port)
 	v.SetDefault("db_path", defaults.DBPath)
+	v.SetDefault("db_driver", defaults.DBDriver)
+	v.SetDefault("database_url", defaults.DatabaseURL)
 	v.SetDefault("sync_interval", defaults.SyncInterval)
 	v.SetDefault("sync_work_hours_start", defaults.WorkHoursStart)
 	v.SetDefault("sync_work_hours_end", defaults.WorkHoursEnd)
@@ -144,6 +150,8 @@ func Load(envFiles ...string) (*Config, error) {
 	// Bind environment keys
 	_ = v.BindEnv("server_port", "SERVER_PORT", "PORT")
 	_ = v.BindEnv("db_path", "DB_PATH")
+	_ = v.BindEnv("db_driver", "DB_DRIVER")
+	_ = v.BindEnv("database_url", "DATABASE_URL")
 	_ = v.BindEnv("sync_interval", "SYNC_INTERVAL")
 	_ = v.BindEnv("sync_work_hours_start", "SYNC_WORK_HOURS_START")
 	_ = v.BindEnv("sync_work_hours_end", "SYNC_WORK_HOURS_END")
@@ -182,6 +190,18 @@ func Load(envFiles ...string) (*Config, error) {
 
 	if err := v.Unmarshal(&cfg, decodeHook); err != nil {
 		return nil, err
+	}
+	cfg.DBDriver = strings.TrimSpace(cfg.DBDriver)
+	cfg.DatabaseURL = strings.TrimSpace(cfg.DatabaseURL)
+	switch cfg.DBDriver {
+	case "sqlite":
+		if cfg.DatabaseURL != "" { return nil, fmt.Errorf("DATABASE_URL must be empty when DB_DRIVER=sqlite") }
+	case "postgres":
+		if cfg.DatabaseURL == "" { return nil, fmt.Errorf("DATABASE_URL is required when DB_DRIVER=postgres") }
+		u, err := url.Parse(cfg.DatabaseURL)
+		if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") { return nil, fmt.Errorf("invalid PostgreSQL database URL") }
+	default:
+		return nil, fmt.Errorf("invalid DB_DRIVER: must be sqlite or postgres")
 	}
 
 	if cfg.JWTSecret == "" {
