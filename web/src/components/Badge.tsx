@@ -1,5 +1,5 @@
 import { type Component } from 'solid-js';
-import { DELIVERY_RUN_STATUS, ORDER_STATUS, STOCK_STATUS, SYNC_STATUS } from '~/domain';
+import { DELIVERY_RUN_STATUS, ORDER_STATUS, PURCHASE_ORDER_STATUS, STOCK_STATUS, SYNC_STATUS } from '~/domain';
 import { Badge as UiBadge } from '~/components/ui/badge';
 import { useI18n } from '~/i18n';
 import { cn } from '~/lib/utils';
@@ -34,6 +34,15 @@ export const Badge: Component<BadgeProps> = (props) => {
 		}
 		if (s === STOCK_STATUS.VENDOR_DELIVERY) {
 			return 'bg-status-pending/15 text-status-pending border-status-pending/30';
+		}
+		if (s === PURCHASE_ORDER_STATUS.FA_APPROVAL) {
+			return 'bg-status-proses/15 text-status-proses border-status-proses/30';
+		}
+		if (s === PURCHASE_ORDER_STATUS.INDENT) {
+			return 'bg-status-belum-selesai/15 text-status-belum-selesai border-status-belum-selesai/30';
+		}
+		if (s === ORDER_STATUS.CANCEL || s === ORDER_STATUS.CANCELLED) {
+			return 'bg-status-batal/15 text-status-batal border-status-batal/30';
 		}
       return 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30';
     }
@@ -86,6 +95,8 @@ export const Badge: Component<BadgeProps> = (props) => {
 		case STOCK_STATUS.VENDOR_DELIVERY: return t('status.deliveryVendor');
 		case STOCK_STATUS.EMPTY: return t('status.stokKosong');
 		case STOCK_STATUS.DONE: return t('status.done');
+		case PURCHASE_ORDER_STATUS.FA_APPROVAL: return t('status.pengajuanFa');
+		case PURCHASE_ORDER_STATUS.INDENT: return t('status.indent');
 		case 'PARTIAL': return t('status.partial');
 		case DELIVERY_RUN_STATUS.READY: return t('status.ready');
 		case DELIVERY_RUN_STATUS.PLANNED: return t('status.planned');

@@ -120,7 +120,7 @@ func (s *Storage) GetPurchaseOrderItems(ctx context.Context, filter model.Purcha
 	}
 
 	if status := strings.TrimSpace(filter.Status); status != "" {
-		if status == "__EMPTY__" || strings.EqualFold(status, "DIPESAN") {
+		if status == "__EMPTY__" || strings.EqualFold(status, "DIPESAN") || strings.EqualFold(status, "REQUESTED") || strings.EqualFold(status, "DIMINTA") {
 			conditions = append(conditions, `status_order = ''`)
 		} else {
 			conditions = append(conditions, `LOWER(status_order) = LOWER(?)`)
@@ -234,7 +234,7 @@ func (s *Storage) GetPurchaseOrderItems(ctx context.Context, filter model.Purcha
 			COALESCE(SUM(CASE WHEN is_stock = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN keterangan != '' AND UPPER(TRIM(keterangan)) NOT IN ('STOK', 'STOCK') THEN 1 ELSE 0 END), 0),
 			COUNT(DISTINCT CASE WHEN TRIM(pemasok) != '' THEN TRIM(pemasok) END),
-			COALESCE(SUM(CASE WHEN UPPER(TRIM(status_order)) NOT IN ('SELESAI', 'DONE', 'COMPLETED', 'FINISHED') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN UPPER(TRIM(status_order)) NOT IN ('SELESAI', 'DONE', 'COMPLETED', 'FINISHED', 'CANCEL', 'BATAL', 'CANCELLED') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN UPPER(TRIM(status_order)) IN ('SELESAI', 'DONE', 'COMPLETED', 'FINISHED') THEN 1 ELSE 0 END), 0)
 		FROM purchase_order_items
 	`).Scan(&stats.Total, &stats.StockItems, &stats.ClientItems, &stats.SuppliersCount, &stats.PendingItems, &stats.FinishedItems); err != nil {

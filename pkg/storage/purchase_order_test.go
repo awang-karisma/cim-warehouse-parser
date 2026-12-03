@@ -108,6 +108,14 @@ func TestSyncAndGetPurchaseOrderItems(t *testing.T) {
 	if err != nil || res.Total != 1 || res.Items[0].NamaBarang != "Masker Bedah" {
 		t.Fatalf("DIPESAN status filter failed: err=%v res=%+v", err, res)
 	}
+	res, err = store.GetPurchaseOrderItems(ctx, model.PurchaseOrderFilter{Status: "REQUESTED"})
+	if err != nil || res.Total != 1 || res.Items[0].NamaBarang != "Masker Bedah" {
+		t.Fatalf("REQUESTED status filter failed: err=%v res=%+v", err, res)
+	}
+	res, err = store.GetPurchaseOrderItems(ctx, model.PurchaseOrderFilter{Status: "DIMINTA"})
+	if err != nil || res.Total != 1 || res.Items[0].NamaBarang != "Masker Bedah" {
+		t.Fatalf("DIMINTA status filter failed: err=%v res=%+v", err, res)
+	}
 
 	// 4. Filter by Type "stock" and "client"
 	res, err = store.GetPurchaseOrderItems(ctx, model.PurchaseOrderFilter{Type: "stock"})
@@ -151,22 +159,27 @@ func TestPurchaseOrderStatsPendingAndFinished(t *testing.T) {
 
 	seed := []model.PurchaseOrderItem{
 		{RowIndex: 1, Tanggal: d, Pemasok: "Sup A", NamaBarang: "Item 1", StatusOrder: ""},
-		{RowIndex: 2, Tanggal: d, Pemasok: "Sup A", NamaBarang: "Item 2", StatusOrder: "PROSES"},
-		{RowIndex: 3, Tanggal: d, Pemasok: "Sup B", NamaBarang: "Item 3", StatusOrder: "SELESAI"},
-		{RowIndex: 4, Tanggal: d, Pemasok: "Sup B", NamaBarang: "Item 4", StatusOrder: " done "},
-		{RowIndex: 5, Tanggal: d, Pemasok: "Sup C", NamaBarang: "Item 5", StatusOrder: "Completed"},
-		{RowIndex: 6, Tanggal: d, Pemasok: "Sup C", NamaBarang: "Item 6", StatusOrder: "FINISHED"},
+		{RowIndex: 2, Tanggal: d, Pemasok: "Sup A", NamaBarang: "Item 2", StatusOrder: "PROSES ORDER"},
+		{RowIndex: 3, Tanggal: d, Pemasok: "Sup A", NamaBarang: "Item 3", StatusOrder: "PENGAJUAN FA"},
+		{RowIndex: 4, Tanggal: d, Pemasok: "Sup A", NamaBarang: "Item 4", StatusOrder: "INDENT"},
+		{RowIndex: 5, Tanggal: d, Pemasok: "Sup A", NamaBarang: "Item 5", StatusOrder: "DELIVERY VENDOR"},
+		{RowIndex: 6, Tanggal: d, Pemasok: "Sup B", NamaBarang: "Item 6", StatusOrder: "SELESAI"},
+		{RowIndex: 7, Tanggal: d, Pemasok: "Sup B", NamaBarang: "Item 7", StatusOrder: " done "},
+		{RowIndex: 8, Tanggal: d, Pemasok: "Sup C", NamaBarang: "Item 8", StatusOrder: "Completed"},
+		{RowIndex: 9, Tanggal: d, Pemasok: "Sup C", NamaBarang: "Item 9", StatusOrder: "FINISHED"},
+		{RowIndex: 10, Tanggal: d, Pemasok: "Sup C", NamaBarang: "Item 10", StatusOrder: "CANCEL"},
+		{RowIndex: 11, Tanggal: d, Pemasok: "Sup C", NamaBarang: "Item 11", StatusOrder: "BATAL"},
 	}
 
 	if err := store.SyncPurchaseOrders(ctx, seed); err != nil {
 		t.Fatalf("SyncPurchaseOrders failed: %v", err)
 	}
 
-	res, err := store.GetPurchaseOrderItems(ctx, model.PurchaseOrderFilter{Status: "PROSES"})
+	res, err := store.GetPurchaseOrderItems(ctx, model.PurchaseOrderFilter{Status: "PROSES ORDER"})
 	if err != nil {
 		t.Fatalf("GetPurchaseOrderItems failed: %v", err)
 	}
-	if res.Stats.Total != 6 || res.Stats.PendingItems != 2 || res.Stats.FinishedItems != 4 {
+	if res.Stats.Total != 11 || res.Stats.PendingItems != 5 || res.Stats.FinishedItems != 4 {
 		t.Fatalf("unexpected pending/finished stats: %+v", res.Stats)
 	}
 }

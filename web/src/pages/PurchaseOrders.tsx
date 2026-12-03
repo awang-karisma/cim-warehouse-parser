@@ -46,7 +46,7 @@ import {
   TableRow,
 } from '~/components/ui/table';
 import { TextField, TextFieldInput, TextFieldLabel } from '~/components/ui/text-field';
-import { SYNC_STATUS } from '~/domain';
+import { PURCHASE_ORDER_STATUS, SYNC_STATUS } from '~/domain';
 import { useI18n } from '~/i18n';
 import type { PurchaseOrderItem } from '~/types';
 import { createUrlFilter } from '~/utils/tableFilters';
@@ -230,17 +230,54 @@ export const PurchaseOrders: Component = () => {
     return supplierOptions().find((opt) => opt.value === current) ?? supplierOptions()[0];
   });
 
+  const formatStatusFilterLabel = (status: string): string => {
+    switch (status.trim().toUpperCase()) {
+      case PURCHASE_ORDER_STATUS.DONE:
+        return t('status.done');
+      case PURCHASE_ORDER_STATUS.PROCESSING_ORDER:
+        return t('status.prosesOrder');
+      case PURCHASE_ORDER_STATUS.FA_APPROVAL:
+        return t('status.pengajuanFa');
+      case PURCHASE_ORDER_STATUS.CANCEL:
+        return t('status.cancel');
+      case PURCHASE_ORDER_STATUS.INDENT:
+        return t('status.indent');
+      case PURCHASE_ORDER_STATUS.VENDOR_DELIVERY:
+        return t('status.deliveryVendor');
+      default:
+        return status;
+    }
+  };
+
   const statusOptions = createMemo<SelectOption[]>(() => {
-    const list = data()?.statuses ?? [];
+    const knownStatuses: string[] = [
+      PURCHASE_ORDER_STATUS.PROCESSING_ORDER,
+      PURCHASE_ORDER_STATUS.FA_APPROVAL,
+      PURCHASE_ORDER_STATUS.INDENT,
+      PURCHASE_ORDER_STATUS.VENDOR_DELIVERY,
+      PURCHASE_ORDER_STATUS.DONE,
+      PURCHASE_ORDER_STATUS.CANCEL,
+    ];
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (value: string) => {
+      const trimmed = value.trim();
+      if (!trimmed) return;
+      const key = trimmed.toUpperCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(trimmed);
+    };
+    for (const s of knownStatuses) pushUnique(s);
+    for (const s of data()?.statuses ?? []) pushUnique(s);
     const current = filters.values.status();
-    const values =
-      current && current !== EMPTY_STATUS_TOKEN && !list.includes(current)
-        ? [current, ...list]
-        : list;
+    if (current && current !== EMPTY_STATUS_TOKEN) {
+      pushUnique(current);
+    }
     return [
       { value: '', label: t('purchaseOrders.allStatuses') },
-      { value: EMPTY_STATUS_TOKEN, label: t('purchaseOrders.orderedNoUpdate') },
-      ...values.map((s) => ({ value: s, label: s })),
+      { value: EMPTY_STATUS_TOKEN, label: t('purchaseOrders.requestedUnhandled') },
+      ...merged.map((s) => ({ value: s, label: formatStatusFilterLabel(s) })),
     ];
   });
 
@@ -270,8 +307,8 @@ export const PurchaseOrders: Component = () => {
   const renderStatusBadge = (status: string) => {
     if (!status || !status.trim()) {
       return (
-        <span class="inline-flex items-center rounded-md border border-status-proses/30 bg-status-proses/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-status-proses">
-          {t('purchaseOrders.statusOrdered')}
+        <span class="inline-flex items-center rounded-md border border-border bg-muted px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          {t('purchaseOrders.statusRequested')}
         </span>
       );
     }
@@ -279,14 +316,12 @@ export const PurchaseOrders: Component = () => {
   };
 
   const renderClients = (item: PurchaseOrderItem) => {
+    const chipClass =
+      'inline-flex items-center rounded-md border border-border bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground';
     const list = item.clients ?? [];
     if (list.length === 0) {
       if (item.is_stock) {
-        return (
-          <span class="inline-flex items-center rounded-md border border-status-selesai/30 bg-status-selesai/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-status-selesai">
-            {t('purchaseOrders.stockBadge')}
-          </span>
-        );
+        return <span class={chipClass}>{t('purchaseOrders.stockBadge')}</span>;
       }
       return <span class="text-xs text-muted-foreground">-</span>;
     }
@@ -295,18 +330,9 @@ export const PurchaseOrders: Component = () => {
       <div class="flex flex-wrap gap-1">
         <For each={list}>
           {(client) => (
-            <Show
-              when={isStockClient(client)}
-              fallback={
-                <span class="inline-flex items-center rounded-md border border-border bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">
-                  {client}
-                </span>
-              }
-            >
-              <span class="inline-flex items-center rounded-md border border-status-selesai/30 bg-status-selesai/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-status-selesai">
-                {t('purchaseOrders.stockBadge')}
-              </span>
-            </Show>
+            <span class={chipClass}>
+              {isStockClient(client) ? t('purchaseOrders.stockBadge') : client}
+            </span>
           )}
         </For>
       </div>

@@ -29,6 +29,9 @@ func NormalizePurchaseOrderRows(rawRows []model.RawPurchaseOrderRow, aliases map
 	for i, raw := range rawRows {
 		if tStr := strings.TrimSpace(raw.Tanggal); tStr != "" {
 			if parsed := model.ParseDate(tStr); !parsed.IsZero() {
+				if !parsed.Equal(lastTanggal) {
+					lastPemasok = ""
+				}
 				lastTanggal = parsed
 			}
 		}

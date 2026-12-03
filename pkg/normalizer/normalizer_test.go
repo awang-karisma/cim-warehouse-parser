@@ -1324,3 +1324,40 @@ func TestGroupOrders_ExplicitCustomerCellStartsNewOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeRows_DateChangeResetsEmptyCustomerAndArea(t *testing.T) {
+	rawRows := []model.RawOrderRow{
+		{
+			Tanggal:    "30/11/2026",
+			Customer:   "PKM Marica (EP-01ABC)",
+			Area:       "Lotim",
+			NamaBarang: "Masker Hijab",
+		},
+		{
+			NamaBarang: "Handscoon",
+		},
+		{
+			Tanggal:    "03/12/2026",
+			NamaBarang: "Plain 3ml",
+		},
+		{
+			NamaBarang: "EDTA 3ml",
+		},
+	}
+
+	items := normalizer.NormalizeRows(rawRows)
+	if len(items) != 4 {
+		t.Fatalf("expected 4 items, got %d", len(items))
+	}
+	if items[0].Customer != "PKM Marica" || items[1].Customer != "PKM Marica" {
+		t.Fatalf("expected first two items to belong to PKM Marica, got %q, %q", items[0].Customer, items[1].Customer)
+	}
+	if items[2].Customer != "" || items[2].Area != "" || items[2].OrderNumber != "" {
+		t.Fatalf("expected date change with empty customer to reset customer/area/orderNumber, got customer=%q area=%q order=%q",
+			items[2].Customer, items[2].Area, items[2].OrderNumber)
+	}
+	if items[3].Customer != "" || items[3].Area != "" {
+		t.Fatalf("expected subsequent row under new date to remain empty, got customer=%q area=%q",
+			items[3].Customer, items[3].Area)
+	}
+}

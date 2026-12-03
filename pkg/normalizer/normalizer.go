@@ -369,8 +369,11 @@ func NormalizeRows(rawRows []model.RawOrderRow) []model.NormalizedItem {
 		trimmedTanggal := strings.TrimSpace(raw.Tanggal)
 		if trimmedTanggal != "" {
 			parsedDate := ParseDate(trimmedTanggal)
-			if !parsedDate.Equal(currentTanggal) && currentCustomer == "" {
+			if !parsedDate.Equal(currentTanggal) {
+				currentCustomer = ""
+				currentArea = ""
 				currentOrderNumber = ""
+				pendingNewOrder = true
 			}
 			currentTanggal = parsedDate
 		}

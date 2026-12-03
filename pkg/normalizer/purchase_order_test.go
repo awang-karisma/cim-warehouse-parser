@@ -123,7 +123,7 @@ func TestNormalizePurchaseOrderRows(t *testing.T) {
 				{
 					RowIndex:    5,
 					Tanggal:     d2,
-					Pemasok:     "PT Farma Jaya",
+					Pemasok:     "",
 					KodeBarang:  "",
 					NIE:         "",
 					NamaBarang:  "Kapas Steril",

@@ -11,7 +11,7 @@ import (
 type ListPurchaseOrdersInput struct {
 	Q        string `query:"q" doc:"Search across nama_barang, pemasok, kode_barang, nie, keterangan, and catatan"`
 	Supplier string `query:"supplier" doc:"Filter by exact supplier name"`
-	Status   string `query:"status" doc:"Filter by status_order (__EMPTY__ or DIPESAN matches blank status)"`
+	Status   string `query:"status" doc:"Filter by status_order (__EMPTY__, REQUESTED, DIMINTA, or DIPESAN matches blank status)"`
 	Type     string `query:"type" doc:"Filter by type: all, client, or stock"`
 	From     string `query:"from" doc:"Filter tanggal >= YYYY-MM-DD"`
 	To       string `query:"to" doc:"Filter tanggal <= YYYY-MM-DD"`
