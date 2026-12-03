@@ -64,6 +64,14 @@ import {
   AlertDialogDescription,
 } from '~/components/ui/alert-dialog';
 import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '~/components/ui/dialog';
+import {
   IconTruckDelivery,
   IconTruck,
   IconCheck,
@@ -119,10 +127,13 @@ function makeItemKey(
   const doc = (order.order_number || order.id || '').trim();
   const cust = (order.customer || '').trim().toLowerCase();
   const name = (item.nama_barang || '').trim().toLowerCase();
-  if (item.row_index && item.row_index > 0) {
+  if (item.row_index && item.row_index !== 0) {
     return `${doc}:${item.row_index}:${cust}:${name}`;
   }
   return `${doc}:${cust}:${name}`;
+}
+function getOrderCustomKey(order: { id?: string; order_number?: string; customer?: string }): string {
+  return `${(order.order_number || order.id || '').trim()}:${(order.customer || '').trim().toLowerCase()}`;
 }
 
 const getTodayStr = () => {
@@ -230,6 +241,13 @@ export const DeliveryFlow: Component = () => {
   const [plannerError, setPlannerError] = createSignal('');
   const [editingRunId, setEditingRunId] = createSignal<number | null>(null);
   const [overwriteDraftTarget, setOverwriteDraftTarget] = createSignal<DeliveryRun | null>(null);
+  const [customOrderItems, setCustomOrderItems] = createSignal<Map<string, OrderItem[]>>(new Map());
+  const [customItemOrder, setCustomItemOrder] = createSignal<Order | null>(null);
+  const [customItemName, setCustomItemName] = createSignal('');
+  const [customItemQty, setCustomItemQty] = createSignal('1');
+  const [customItemUnit, setCustomItemUnit] = createSignal('');
+  const [customItemNote, setCustomItemNote] = createSignal('');
+  const [customItemError, setCustomItemError] = createSignal('');
 
   // Runs & Dispatch Workspace state (Tab 2 - Mockup 1)
   type GroupBy = 'destination' | 'none';
@@ -331,6 +349,76 @@ export const DeliveryFlow: Component = () => {
     return true;
   };
 
+  const getOrderEligibleItems = (order: Order) => {
+    const base = (order.items || []).filter((it) => isItemEligible(it, order));
+    const custom = (customOrderItems().get(getOrderCustomKey(order)) || []).filter((it) =>
+      isItemEligible(it, order)
+    );
+    return custom.length > 0 ? [...base, ...custom] : base;
+  };
+
+  const openCustomItemModal = (order: Order) => {
+    if (!canPlanDraft()) return;
+    setCustomItemName('');
+    setCustomItemQty('1');
+    setCustomItemUnit('');
+    setCustomItemNote('');
+    setCustomItemError('');
+    setCustomItemOrder(order);
+  };
+
+  const handleAddCustomItem = (e: Event) => {
+    e.preventDefault();
+    const ord = customItemOrder();
+    if (!ord || !canPlanDraft()) return;
+    const name = customItemName().trim();
+    if (!name) {
+      setCustomItemError(t('deliveryFlow.errCustomItemNameRequired'));
+      return;
+    }
+    const qty = parseQty(customItemQty());
+    if (qty <= 0) {
+      setCustomItemError(t('deliveryFlow.errCustomItemQtyInvalid'));
+      return;
+    }
+    const qtyStr = customItemQty().trim();
+    const customItem: OrderItem = {
+      row_index: -Date.now(),
+      order_number: ord.order_number || ord.id || '',
+      nama_barang: name,
+      satuan: customItemUnit().trim(),
+      jumlah: qtyStr,
+      belum_terkirim: qtyStr,
+      status_order: ORDER_STATUS.UNFINISHED,
+      status_barang: STOCK_STATUS.WAREHOUSE,
+      keterangan: '',
+      catatan: '',
+      tanggal_pengiriman: '',
+      lead_time_pengiriman: '',
+      jumlah_terkirim: '',
+    };
+    const ordKey = getOrderCustomKey(ord);
+    const itemKey = makeItemKey(ord, customItem);
+    batch(() => {
+      setCustomOrderItems((prev) => {
+        const next = new Map(prev);
+        next.set(ordKey, [...(next.get(ordKey) || []), customItem]);
+        return next;
+      });
+      setDraftItems((prev) => {
+        const next = new Map(prev);
+        next.set(itemKey, {
+          order: ord,
+          item: customItem,
+          planned_qty: qtyStr,
+          note: customItemNote().trim(),
+        });
+        return next;
+      });
+      setCustomItemOrder(null);
+    });
+  };
+
   // Group candidate orders by Area
   const areaGroups = createMemo(() => {
     const groups = new Map<string, AreaGroupSummary>();
@@ -425,7 +513,7 @@ export const DeliveryFlow: Component = () => {
   // Order-level select toggle
   const toggleOrderSelection = (order: Order) => {
     if (!canPlanDraft()) return;
-    const eligible = (order.items || []).filter((it) => isItemEligible(it, order));
+    const eligible = getOrderEligibleItems(order);
     const next = new Map(draftItems());
     const allSelected = eligible.every((it) => next.has(makeItemKey(order, it)));
 
@@ -744,6 +832,7 @@ export const DeliveryFlow: Component = () => {
 
       batch(() => {
         setDraftItems(new Map());
+        setCustomOrderItems(new Map());
         setEditingRunId(null);
         setRunTitle('');
         setRunNotes('');
@@ -778,6 +867,7 @@ export const DeliveryFlow: Component = () => {
     }
 
     const nextDraft = new Map<string, DraftItemSelection>();
+    const nextCustom = new Map<string, OrderItem[]>();
     for (const ri of run.items || []) {
       const fallbackOrder: Order = {
         id: ri.order_id || '',
@@ -811,9 +901,14 @@ export const DeliveryFlow: Component = () => {
         planned_qty: ri.planned_qty,
         note: ri.note || '',
       });
+      if (!live && (fallbackItem.row_index ?? 0) < 0) {
+        const ordKey = getOrderCustomKey(fallbackOrder);
+        nextCustom.set(ordKey, [...(nextCustom.get(ordKey) || []), fallbackItem]);
+      }
     }
 
     const rawDriver = (run.driver_name || '').trim();
+      setCustomOrderItems(nextCustom);
     const isUnassigned = !rawDriver || rawDriver === 'Unassigned' || rawDriver === t('deliveryFlow.unassigned');
     batch(() => {
       setEditingRunId(run.id!);
@@ -1484,6 +1579,7 @@ export const DeliveryFlow: Component = () => {
     if (isDraft()) {
       const prevEditId = editingRunId();
       batch(() => {
+        setCustomOrderItems(new Map());
         setDraftItems(new Map());
         setEditingRunId(null);
         setRunTitle('');
@@ -1708,7 +1804,7 @@ export const DeliveryFlow: Component = () => {
 
   // Canonical Mobile Order Card with Design-System Micro-Pills & Product Unit
   const OrderCard = (props: { order: Order; index: number }) => {
-    const eligibleItems = () => (props.order.items || []).filter((it) => isItemEligible(it, props.order));
+    const eligibleItems = () => getOrderEligibleItems(props.order);
     const orderAllSelected = () =>
       eligibleItems().length > 0 &&
       eligibleItems().every((it) => draftItems().has(makeItemKey(props.order, it)));
@@ -1748,16 +1844,29 @@ export const DeliveryFlow: Component = () => {
               </Show>
             </div>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!canPlanDraft()}
-            onClick={() => selectReadyInOrder(props.order)}
-            class="text-[10px] h-6 px-2 gap-1 shrink-0"
-          >
-            <IconCheck class="size-2.5 text-primary" />
-            <span>{t('status.ready')}</span>
-          </Button>
+          <div class="flex items-center gap-1 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canPlanDraft()}
+              onClick={() => openCustomItemModal(props.order)}
+              class="text-[10px] h-6 px-2 gap-1 shrink-0"
+              title={t('deliveryFlow.addCustomItemTitle')}
+            >
+              <IconPlus class="size-2.5 text-primary" />
+              <span>{t('deliveryFlow.addCustomItemShort')}</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canPlanDraft()}
+              onClick={() => selectReadyInOrder(props.order)}
+              class="text-[10px] h-6 px-2 gap-1 shrink-0"
+            >
+              <IconCheck class="size-2.5 text-primary" />
+              <span>{t('status.ready')}</span>
+            </Button>
+          </div>
         </div>
 
         <table class="w-full text-right text-xs border-collapse">
@@ -1808,6 +1917,11 @@ export const DeliveryFlow: Component = () => {
                           pill
                           class="text-[9.5px] font-bold px-2 py-0 h-4 leading-none"
                         />
+                        <Show when={(item.row_index ?? 0) < 0}>
+                          <span class="text-[9.5px] font-bold px-2 py-0 h-4 inline-flex items-center rounded-full bg-primary/10 text-primary border border-primary/20">
+                            {t('deliveryFlow.customItemBadge')}
+                          </span>
+                        </Show>
                         <Show when={activeRunInfo()}>
                           <span class="inline-flex items-center gap-1 text-[9.5px] font-bold px-2 py-0 h-4 leading-none rounded-full bg-status-pending/15 text-status-pending border border-status-pending/30">
                             <IconTruckDelivery class="size-2.5" />
@@ -2875,6 +2989,7 @@ export const DeliveryFlow: Component = () => {
                     onClick={() => {
                       const prevEditId = editingRunId();
                       batch(() => {
+                        setCustomOrderItems(new Map());
                         setDraftItems(new Map());
                         setEditingRunId(null);
                         setRunTitle('');
@@ -2919,7 +3034,7 @@ export const DeliveryFlow: Component = () => {
                       <div class="space-y-4">
                     <For each={visibleOrders()}>
                       {(order, index) => {
-                        const eligibleItems = () => (order.items || []).filter((it) => isItemEligible(it, order));
+                        const eligibleItems = () => getOrderEligibleItems(order);
                         const orderAllSelected = () =>
                           eligibleItems().length > 0 &&
                           eligibleItems().every((it) => draftItems().has(makeItemKey(order, it)));
@@ -2961,16 +3076,29 @@ export const DeliveryFlow: Component = () => {
                                 </div>
                               </div>
 
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={!canPlanDraft()}
-                                onClick={() => selectReadyInOrder(order)}
-                                class="text-[11px] h-7 px-2.5 gap-1 self-end sm:self-auto"
-                              >
-                                <IconCheck class="size-3 text-primary" />
-                                <span>{t('deliveryFlow.selectReadyItems')}</span>
-                              </Button>
+                              <div class="flex items-center gap-1.5 self-end sm:self-auto">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={!canPlanDraft()}
+                                  onClick={() => openCustomItemModal(order)}
+                                  class="text-[11px] h-7 px-2.5 gap-1"
+                                  title={t('deliveryFlow.addCustomItemTitle')}
+                                >
+                                  <IconPlus class="size-3 text-primary" />
+                                  <span>{t('deliveryFlow.addCustomItem')}</span>
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={!canPlanDraft()}
+                                  onClick={() => selectReadyInOrder(order)}
+                                  class="text-[11px] h-7 px-2.5 gap-1"
+                                >
+                                  <IconCheck class="size-3 text-primary" />
+                                  <span>{t('deliveryFlow.selectReadyItems')}</span>
+                                </Button>
+                              </div>
                             </div>
 
                             {/* Order Items Table (Stage 1: Zero Layout Shift - fixed 5 columns, no conditional inputs) */}
@@ -3023,6 +3151,11 @@ export const DeliveryFlow: Component = () => {
                                           <td class="py-2.5 px-3 w-full text-left">
                                             <div class="font-medium text-foreground">{item.nama_barang}</div>
                                             <div class="flex items-center gap-1.5 flex-wrap mt-1">
+                                              <Show when={(item.row_index ?? 0) < 0}>
+                                                <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+                                                  {t('deliveryFlow.customItemBadge')}
+                                                </span>
+                                              </Show>
                                               <Show when={activeRunInfo()}>
                                                 <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-status-pending/15 text-status-pending border border-status-pending/30">
                                                   <IconTruckDelivery class="size-3" />
@@ -4508,6 +4641,79 @@ export const DeliveryFlow: Component = () => {
             </div>
           </AlertDialogContent>
         </AlertDialog>
+
+        {/* CUSTOM ITEM ENTRY DIALOG */}
+        <Dialog open={Boolean(customItemOrder())} onOpenChange={(open) => { if (!open) setCustomItemOrder(null); }}>
+          <DialogContent class="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>{t('deliveryFlow.addCustomItemTitle')}</DialogTitle>
+              <DialogDescription>
+                {t('deliveryFlow.addCustomItemDesc', { customer: customItemOrder()?.customer || '' })}
+              </DialogDescription>
+            </DialogHeader>
+            <Show when={customItemError()}>
+              <div role="alert" class="p-2.5 rounded-md bg-destructive/15 border border-destructive/30 text-xs text-destructive flex items-center gap-2">
+                <IconAlertTriangle class="size-3.5 shrink-0" />
+                <span>{customItemError()}</span>
+              </div>
+            </Show>
+            <form onSubmit={handleAddCustomItem} class="space-y-3">
+              <div class="space-y-1">
+                <label class="text-xs font-medium text-foreground">{t('deliveryFlow.customItemNameLabel')} *</label>
+                <input
+                  type="text"
+                  autofocus
+                  placeholder={t('deliveryFlow.customItemNamePlaceholder')}
+                  value={customItemName()}
+                  onInput={(e) => setCustomItemName(e.currentTarget.value)}
+                  class="w-full h-9 px-2.5 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+              </div>
+              <div class="grid grid-cols-2 gap-2.5">
+                <div class="space-y-1">
+                  <label class="text-xs font-medium text-foreground">{t('deliveryFlow.customItemQtyLabel')} *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="any"
+                    value={customItemQty()}
+                    onInput={(e) => setCustomItemQty(e.currentTarget.value)}
+                    class="w-full h-9 px-2.5 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring tabular-nums"
+                  />
+                </div>
+                <div class="space-y-1">
+                  <label class="text-xs font-medium text-foreground">{t('deliveryFlow.customItemUnitLabel')}</label>
+                  <input
+                    type="text"
+                    placeholder={t('deliveryFlow.customItemUnitPlaceholder')}
+                    value={customItemUnit()}
+                    onInput={(e) => setCustomItemUnit(e.currentTarget.value)}
+                    class="w-full h-9 px-2.5 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+                  />
+                </div>
+              </div>
+              <div class="space-y-1">
+                <label class="text-xs font-medium text-foreground">{t('deliveryFlow.customItemNoteLabel')}</label>
+                <input
+                  type="text"
+                  placeholder={t('deliveryFlow.customItemNotePlaceholder')}
+                  value={customItemNote()}
+                  onInput={(e) => setCustomItemNote(e.currentTarget.value)}
+                  class="w-full h-9 px-2.5 text-base sm:text-xs rounded-md border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+              </div>
+              <DialogFooter class="pt-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setCustomItemOrder(null)}>
+                  {t('common.cancel')}
+                </Button>
+                <Button type="submit" size="sm" class="gap-1.5">
+                  <IconPlus class="size-3.5" />
+                  <span>{t('deliveryFlow.addCustomItem')}</span>
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
     </div>
   );
 };
