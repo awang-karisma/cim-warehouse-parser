@@ -54,6 +54,7 @@ export const dict = {
     unknownError: "Unknown error",
     edit: "Edit",
     print: "Print",
+    share: "Share",
   },
   nav: {
     dashboard: "Dashboard",

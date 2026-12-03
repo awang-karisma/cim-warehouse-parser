@@ -52,6 +52,7 @@ export const dict: RawDictionary = {
     unknownError: "Kesalahan tidak diketahui",
     edit: "Ubah",
     print: "Cetak",
+    share: "Bagikan",
   },
   nav: {
     dashboard: "Dasbor",

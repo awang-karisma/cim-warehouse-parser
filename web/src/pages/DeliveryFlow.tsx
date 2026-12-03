@@ -99,6 +99,7 @@ import {
   IconNotes,
   IconPencil,
   IconTag,
+  IconShare,
 } from '@tabler/icons-solidjs';
 
 function parseQty(val?: string): number {
@@ -207,6 +208,19 @@ export const DeliveryFlow: Component = () => {
       }
     )
   );
+  createEffect(
+    on(
+      () => searchParams.run,
+      (runParam) => {
+        const raw = Array.isArray(runParam) ? runParam[0] : runParam;
+        if (!raw) return;
+        const parsed = Number(raw);
+        if (Number.isInteger(parsed) && parsed > 0 && selectedRunId() !== parsed) {
+          setSelectedRunId(parsed);
+        }
+      }
+    )
+  );
   const [dockFilterOpen, setDockFilterOpen] = createSignal(false);
 
   // Backend resources
@@ -266,8 +280,14 @@ export const DeliveryFlow: Component = () => {
   const [runsFilterOpen, setRunsFilterOpen] = createSignal(false);
   const [runsDockPanel, setRunsDockPanel] = createSignal<RunsDockPanel | null>(null);
   const [editingItemKey, setEditingItemKey] = createSignal<string | undefined>(undefined);
+  const [planEditingKey, setPlanEditingKey] = createSignal<string | undefined>(undefined);
   const [deleteDialogOpen, setDeleteDialogOpen] = createSignal(false);
   const [isDeletingRun, setIsDeletingRun] = createSignal(false);
+  const [shareCopied, setShareCopied] = createSignal(false);
+  let shareCopiedTimer: number | undefined;
+  onCleanup(() => {
+    window.clearTimeout(shareCopiedTimer);
+  });
   let runsDockTrigger: HTMLButtonElement | undefined;
   let driverFormCardRef: HTMLDivElement | undefined;
   let runsItemSearchRef!: HTMLInputElement;
@@ -498,6 +518,7 @@ export const DeliveryFlow: Component = () => {
     const next = new Map(draftItems());
     if (next.has(key)) {
       next.delete(key);
+      if (planEditingKey() === key) setPlanEditingKey(undefined);
     } else {
       const remaining = getItemRemainingQty(item);
       next.set(key, {
@@ -519,7 +540,9 @@ export const DeliveryFlow: Component = () => {
 
     if (allSelected) {
       for (const it of eligible) {
-        next.delete(makeItemKey(order, it));
+        const k = makeItemKey(order, it);
+        next.delete(k);
+        if (planEditingKey() === k) setPlanEditingKey(undefined);
       }
     } else {
       for (const it of eligible) {
@@ -610,6 +633,52 @@ export const DeliveryFlow: Component = () => {
       next.delete(key);
       return next;
     });
+    if (planEditingKey() === key) setPlanEditingKey(undefined);
+  };
+
+  const updateDraftItemQty = (key: string, maxQty: number, qty: number) => {
+    if (!canPlanDraft()) return;
+    const upper = maxQty > 0 ? maxQty : qty;
+    const clamped = Math.max(1, Math.min(upper, Math.round(qty)));
+    setDraftItems((prev) => {
+      const next = new Map(prev);
+      const existing = next.get(key);
+      if (existing) next.set(key, { ...existing, planned_qty: String(clamped) });
+      return next;
+    });
+  };
+
+  const updateDraftItemNote = (key: string, note: string) => {
+    if (!canPlanDraft()) return;
+    setDraftItems((prev) => {
+      const next = new Map(prev);
+      const existing = next.get(key);
+      if (existing) next.set(key, { ...existing, note });
+      return next;
+    });
+  };
+
+  const openPlanItemEditor = (order: Order, item: OrderItem) => {
+    if (!canPlanDraft()) return;
+    const key = makeItemKey(order, item);
+    if (planEditingKey() === key) {
+      setPlanEditingKey(undefined);
+      return;
+    }
+    if (!draftItems().has(key)) {
+      const remaining = getItemRemainingQty(item);
+      setDraftItems((prev) => {
+        const next = new Map(prev);
+        next.set(key, {
+          order,
+          item,
+          planned_qty: remaining > 0 ? remaining.toString() : '1',
+          note: '',
+        });
+        return next;
+      });
+    }
+    setPlanEditingKey(key);
   };
 
   const canPlanDraft = () => auth.can(editingRunId() ? 'delivery:update' : 'delivery:create');
@@ -843,7 +912,8 @@ export const DeliveryFlow: Component = () => {
         setRunsDispatchOpen(false);
         setRunsFilterOpen(false);
         setRunsDockPanel(null);
-        setSearchParams({ tab: 'runs' });
+        const nextRunId = savedRun.id || editId;
+        setSearchParams({ tab: 'runs', run: nextRunId ? String(nextRunId) : undefined });
         setReadyInWarehouseOnly(false);
         setIncludeClientHold(false);
       });
@@ -1417,7 +1487,7 @@ export const DeliveryFlow: Component = () => {
       setRunsEditAll(true);
       setRunsDispatchOpen(true);
       setRunsFilterOpen(false);
-      setSearchParams({ tab: 'runs' });
+      setSearchParams({ tab: 'runs', run: undefined });
     });
     closeRunsDockPanel();
   };
@@ -1425,6 +1495,7 @@ export const DeliveryFlow: Component = () => {
   const selectRunInWorkspace = (runId: number) => {
     batch(() => {
       setSelectedRunId(runId);
+      setSearchParams({ run: String(runId) });
       setRunsItemQuery('');
       setRunsPickFilter('all');
       setRunsDestinationFilter('');
@@ -1440,6 +1511,55 @@ export const DeliveryFlow: Component = () => {
     setRunsDispatchOpen(false);
     setEditingItemKey(undefined);
     if (runsDockPanel() === 'driver') closeRunsDockPanel();
+  };
+
+  const formatRunShareText = (run: DeliveryRun): string => {
+    const customerItems = new Map<string, string[]>();
+    for (const it of run.items || []) {
+      const customer = it.customer?.trim() || t('deliveryFlow.unassigned');
+      const qty = (it.planned_qty || '0').trim();
+      const unit = it.satuan?.trim();
+      const qtyText = unit ? `${qty} ${unit}` : qty;
+      const line = `- ${it.nama_barang} ${qtyText}`;
+      const existing = customerItems.get(customer);
+      if (existing) {
+        existing.push(line);
+      } else {
+        customerItems.set(customer, [line]);
+      }
+    }
+    const sections: string[] = [];
+    for (const [customer, lines] of customerItems.entries()) {
+      sections.push(`${customer}\n${lines.join('\n')}`);
+    }
+    const runUrl = `${window.location.origin}${window.location.pathname}?tab=runs&run=${run.id}`;
+    return sections.length > 0 ? `${sections.join('\n')}\n\n${runUrl}` : runUrl;
+  };
+
+  const handleShareRun = async (run: DeliveryRun) => {
+    if (!run.id) return;
+    const text = formatRunShareText(run);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: run.title?.trim() || `#${run.id}`,
+          text,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setShareCopied(true);
+      window.clearTimeout(shareCopiedTimer);
+      shareCopiedTimer = window.setTimeout(() => {
+        if (!disposed) setShareCopied(false);
+      }, 2000);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   createEffect(on(canEditWorkspace, (editable) => {
@@ -1875,72 +1995,124 @@ export const DeliveryFlow: Component = () => {
               <th class="py-2 px-2.5 w-8 text-center">{t('deliveryFlow.pick')}</th>
               <th class="py-2 px-2 w-full text-left">{t('deliveryFlow.itemName')}</th>
               <th class="py-2 px-2.5 w-24 whitespace-nowrap text-right">{t('deliveryFlow.remoteRemaining')}</th>
+              <th class="py-2 px-1.5 w-8" />
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
             <For each={eligibleItems()}>
               {(item) => {
                 const key = makeItemKey(props.order, item);
-                const isSelected = () => draftItems().has(key);
+                const draftEntry = () => draftItems().get(key);
+                const isSelected = () => Boolean(draftEntry());
+                const expanded = () => planEditingKey() === key;
                 const remaining = getItemRemainingQty(item);
                 const activeRunInfo = () => activeRunItemKeys().get(key);
-				const isClientPending = () => (item.status_order || '').trim().toUpperCase() === ORDER_STATUS.PENDING;
+                const isClientPending = () => (item.status_order || '').trim().toUpperCase() === ORDER_STATUS.PENDING;
+                const plannedNum = () => parseQty(draftEntry()?.planned_qty);
 
                 return (
-                  <tr
-                    onClick={() => toggleItemSelection(props.order, item)}
-                    class={cn(
-                      'transition-colors cursor-pointer select-none',
-                      isSelected() ? 'bg-muted' : isClientPending() ? 'bg-status-pending/5' : 'hover:bg-muted/40'
-                    )}
-                  >
-                    <td class="py-2.5 px-2.5 w-8 text-center" onClick={(e) => e.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        disabled={!canPlanDraft()}
-                        checked={isSelected()}
-                        onChange={() => toggleItemSelection(props.order, item)}
-                        class="size-4 rounded text-primary focus:ring-ring cursor-pointer align-middle"
-                      />
-                    </td>
-                    <td class="py-2.5 px-2 w-full text-left">
-                      <div class="font-medium text-xs text-foreground leading-tight">{item.nama_barang}</div>
-                      <div class="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                        <Badge
-                          status={item.status_barang || '-'}
-                          kind="item"
-                          pill
-                          class="text-[9.5px] font-bold px-2 py-0 h-4 leading-none"
+                  <>
+                    <tr
+                      onClick={() => toggleItemSelection(props.order, item)}
+                      class={cn(
+                        'transition-colors cursor-pointer select-none',
+                        isSelected() ? 'bg-muted' : isClientPending() ? 'bg-status-pending/5' : 'hover:bg-muted/40'
+                      )}
+                    >
+                      <td class="py-2.5 px-2.5 w-8 text-center" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          disabled={!canPlanDraft()}
+                          checked={isSelected()}
+                          onChange={() => toggleItemSelection(props.order, item)}
+                          class="size-4 rounded text-primary focus:ring-ring cursor-pointer align-middle"
                         />
-                        <Badge
-                          status={item.status_order || '-'}
-                          pill
-                          class="text-[9.5px] font-bold px-2 py-0 h-4 leading-none"
-                        />
-                        <Show when={(item.row_index ?? 0) < 0}>
-                          <span class="text-[9.5px] font-bold px-2 py-0 h-4 inline-flex items-center rounded-full bg-primary/10 text-primary border border-primary/20">
-                            {t('deliveryFlow.customItemBadge')}
-                          </span>
+                      </td>
+                      <td class="py-2.5 px-2 w-full text-left">
+                        <div class="font-medium text-xs text-foreground leading-tight">{item.nama_barang}</div>
+                        <div class="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                          <Badge
+                            status={item.status_barang || '-'}
+                            kind="item"
+                            pill
+                            class="text-[9.5px] font-bold px-2 py-0 h-4 leading-none"
+                          />
+                          <Badge
+                            status={item.status_order || '-'}
+                            pill
+                            class="text-[9.5px] font-bold px-2 py-0 h-4 leading-none"
+                          />
+                          <Show when={(item.row_index ?? 0) < 0}>
+                            <span class="text-[9.5px] font-bold px-2 py-0 h-4 inline-flex items-center rounded-full bg-primary/10 text-primary border border-primary/20">
+                              {t('deliveryFlow.customItemBadge')}
+                            </span>
+                          </Show>
+                          <Show when={activeRunInfo()}>
+                            <span class="inline-flex items-center gap-1 text-[9.5px] font-bold px-2 py-0 h-4 leading-none rounded-full bg-status-pending/15 text-status-pending border border-status-pending/30">
+                              <IconTruckDelivery class="size-2.5" />
+                              <span>{t('deliveryFlow.inRunBadgeShort', { runId: activeRunInfo()!.runId, qty: activeRunInfo()!.plannedQty })}</span>
+                            </span>
+                          </Show>
+                          <Show when={item.keterangan || item.catatan || isClientPending()}>
+                            <span class="text-status-pending text-[10px] font-medium truncate max-w-[130px] flex items-center gap-1">
+                              <IconAlertTriangle class="size-2.5 shrink-0" />
+                              <span>{item.keterangan || item.catatan || t('deliveryFlow.clientDelayRequest')}</span>
+                            </span>
+                          </Show>
+                        </div>
+                        <Show when={draftEntry()?.note && !expanded()}>
+                          <span class="mt-1 block break-words text-[11px] text-muted-foreground">{draftEntry()!.note}</span>
                         </Show>
-                        <Show when={activeRunInfo()}>
-                          <span class="inline-flex items-center gap-1 text-[9.5px] font-bold px-2 py-0 h-4 leading-none rounded-full bg-status-pending/15 text-status-pending border border-status-pending/30">
-                            <IconTruckDelivery class="size-2.5" />
-                            <span>{t('deliveryFlow.inRunBadgeShort', { runId: activeRunInfo()!.runId, qty: activeRunInfo()!.plannedQty })}</span>
-                          </span>
+                      </td>
+                      <td class="py-2.5 px-2.5 w-24 whitespace-nowrap text-right text-xs tabular-nums">
+                        <Show
+                          when={draftEntry()}
+                          fallback={
+                            <>
+                              <span class="font-bold text-foreground">{remaining}</span>
+                              <span class="text-[10px] text-muted-foreground font-normal"> / {item.jumlah || '0'} {item.satuan}</span>
+                            </>
+                          }
+                        >
+                          {(entry) => (
+                            <>
+                              <span class={cn('font-bold', plannedNum() !== remaining ? 'text-primary' : 'text-foreground')}>{entry().planned_qty}</span>
+                              <span class="text-[10px] text-muted-foreground font-normal"> / {item.jumlah || '0'} {item.satuan}</span>
+                            </>
+                          )}
                         </Show>
-                        <Show when={item.keterangan || item.catatan || isClientPending()}>
-                          <span class="text-status-pending text-[10px] font-medium truncate max-w-[130px] flex items-center gap-1">
-                            <IconAlertTriangle class="size-2.5 shrink-0" />
-                            <span>{item.keterangan || item.catatan || t('deliveryFlow.clientDelayRequest')}</span>
-                          </span>
+                      </td>
+                      <td class="py-2 px-1.5 w-8 text-right" onClick={(e) => e.stopPropagation()}>
+                        <Show when={canPlanDraft()}>
+                          <Button
+                            type="button"
+                            variant={expanded() ? 'secondary' : 'ghost'}
+                            size="icon"
+                            class="size-8 shrink-0"
+                            aria-expanded={expanded()}
+                            aria-label={expanded() ? t('deliveryFlow.doneEditing') : t('deliveryFlow.editQty')}
+                            onClick={() => openPlanItemEditor(props.order, item)}
+                          >
+                            <Show when={expanded()} fallback={<IconPencil class="size-3.5" aria-hidden="true" />}>
+                              <IconCheck class="size-3.5" aria-hidden="true" />
+                            </Show>
+                          </Button>
                         </Show>
-                      </div>
-                    </td>
-                    <td class="py-2.5 px-2.5 w-24 whitespace-nowrap text-right text-xs tabular-nums">
-                      <span class="font-bold text-foreground">{remaining}</span>
-                      <span class="text-[10px] text-muted-foreground font-normal"> / {item.jumlah || '0'} {item.satuan}</span>
-                    </td>
-                  </tr>
+                      </td>
+                    </tr>
+                    <Show when={canPlanDraft() && isSelected() && expanded()}>
+                      <tr class="bg-muted/30" onClick={(e) => e.stopPropagation()}>
+                        <td colspan={4} class="p-0">
+                          <DraftItemInlineEditor
+                            itemKey={key}
+                            item={item}
+                            remaining={remaining}
+                            draft={draftEntry()!}
+                          />
+                        </td>
+                      </tr>
+                    </Show>
+                  </>
                 );
               }}
             </For>
@@ -2123,6 +2295,114 @@ export const DeliveryFlow: Component = () => {
     'h-9 lg:h-8 w-full min-w-0 max-w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50';
   const insetFocusClass =
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring';
+
+  const DraftItemInlineEditor: Component<{
+    itemKey: string;
+    item: OrderItem;
+    remaining: number;
+    draft: DraftItemSelection;
+  }> = (props) => {
+    const plannedNum = () => Math.max(1, Math.round(parseQty(props.draft.planned_qty)) || 1);
+    const maxAllowed = () => Math.max(1, props.remaining || parseQty(props.item.jumlah) || plannedNum());
+
+    return (
+      <div class="@container min-w-0 space-y-2 px-3 py-2.5 text-left animate-[card-enter_200ms_ease-out_both] motion-reduce:animate-none">
+        <p class="flex flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+          <span>
+            {t('deliveryFlow.remainingLabel')}:{' '}
+            <span class="font-mono tabular-nums">{props.remaining}</span> {props.item.satuan}
+          </span>
+          <span aria-hidden="true">&middot;</span>
+          <span>
+            {t('deliveryFlow.requestedLabel')}:{' '}
+            <span class="font-mono tabular-nums">{props.item.jumlah || '0'}</span> {props.item.satuan}
+          </span>
+        </p>
+        <div class="grid min-w-0 gap-2 @min-[32rem]:grid-cols-[auto_minmax(0,1fr)] @min-[32rem]:items-end">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <div class="flex shrink-0 items-center rounded-md border bg-background">
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                class="size-9 rounded-r-none"
+                aria-label={t('deliveryFlow.decreaseQty')}
+                disabled={plannedNum() <= 1}
+                onClick={() => updateDraftItemQty(props.itemKey, maxAllowed(), plannedNum() - 1)}
+              >
+                <IconMinus class="size-3.5" aria-hidden="true" />
+              </Button>
+              <input
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                aria-label={t('deliveryFlow.qtyToDeliver')}
+                class={cn('h-9 w-12 border-x bg-transparent px-1 text-center font-mono text-xs sm:text-sm tabular-nums', insetFocusClass)}
+                value={plannedNum()}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => {
+                  const input = e.currentTarget;
+                  if (/^\d+$/.test(input.value.trim())) {
+                    updateDraftItemQty(props.itemKey, maxAllowed(), Number(input.value));
+                  }
+                  input.value = String(plannedNum());
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                }}
+              />
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                class="size-9 rounded-l-none"
+                aria-label={t('deliveryFlow.increaseQty')}
+                disabled={plannedNum() >= maxAllowed()}
+                onClick={() => updateDraftItemQty(props.itemKey, maxAllowed(), plannedNum() + 1)}
+              >
+                <IconPlus class="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+            <span class="text-xs text-muted-foreground">{props.item.satuan}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-9 px-2.5 text-xs"
+              disabled={plannedNum() >= maxAllowed()}
+              aria-label={t('deliveryFlow.fillRemainingQty')}
+              onClick={() => updateDraftItemQty(props.itemKey, maxAllowed(), maxAllowed())}
+            >
+              {t('deliveryFlow.maxQty')}
+            </Button>
+          </div>
+          <div class="flex min-w-0 items-center gap-1.5">
+            <input
+              type="text"
+              class={cn(fieldInputClass, 'h-9 lg:h-8')}
+              aria-label={t('deliveryFlow.pickingNote')}
+              placeholder={t('deliveryFlow.pickingNote')}
+              value={props.draft.note}
+              onInput={(e) => updateDraftItemNote(props.itemKey, e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
+            />
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              class="size-9 shrink-0"
+              aria-label={t('common.delete')}
+              onClick={() => removeDraftItem(props.itemKey)}
+            >
+              <IconTrash class="size-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  };
   const runStatusClasses: Record<string, string> = {
     [DELIVERY_RUN_STATUS.PLANNED]: 'bg-muted text-muted-foreground border-border',
     [DELIVERY_RUN_STATUS.PICKING]: 'bg-status-proses/15 text-status-proses border-status-proses/30',
@@ -3111,78 +3391,133 @@ export const DeliveryFlow: Component = () => {
                                     <th class="py-2.5 px-3 w-px whitespace-nowrap text-right">{t('deliveryFlow.stockStatus')}</th>
                                     <th class="py-2.5 px-3 w-px whitespace-nowrap text-right">{t('deliveryFlow.orderStatus')}</th>
                                     <th class="py-2.5 px-3 w-px whitespace-nowrap text-right">{t('deliveryFlow.remoteRemaining')}</th>
+                                    <th class="py-2.5 px-2 w-px" />
                                   </tr>
                                 </thead>
                                 <tbody class="divide-y divide-border">
                                   <For each={eligibleItems()}>
                                     {(item) => {
                                       const key = makeItemKey(order, item);
-                                      const isSelected = () => draftItems().has(key);
+                                      const draftEntry = () => draftItems().get(key);
+                                      const isSelected = () => Boolean(draftEntry());
+                                      const expanded = () => planEditingKey() === key;
                                       const activeRunInfo = () => activeRunItemKeys().get(key);
                                       const remaining = getItemRemainingQty(item);
-								const isClientPending = () => (item.status_order || '').trim().toUpperCase() === ORDER_STATUS.PENDING;
+                                      const isClientPending = () => (item.status_order || '').trim().toUpperCase() === ORDER_STATUS.PENDING;
+                                      const plannedNum = () => parseQty(draftEntry()?.planned_qty);
 
                                       return (
-                                        <tr
-                                          onClick={() => toggleItemSelection(order, item)}
-                                          class={cn(
-                                            'transition-colors cursor-pointer select-none',
-                                            isSelected()
-                                              ? 'bg-muted'
-                                              : isClientPending()
-                                                ? 'bg-status-pending/5 hover:bg-status-pending/10'
-                                                : 'hover:bg-muted/50'
-                                          )}
-                                        >
-                                          {/* Checkbox */}
-                                          <td
-                                            class="py-2.5 px-3 w-px whitespace-nowrap text-right"
-                                            onClick={(e) => e.stopPropagation()}
+                                        <>
+                                          <tr
+                                            onClick={() => toggleItemSelection(order, item)}
+                                            class={cn(
+                                              'transition-colors cursor-pointer select-none',
+                                              isSelected()
+                                                ? 'bg-muted'
+                                                : isClientPending()
+                                                  ? 'bg-status-pending/5 hover:bg-status-pending/10'
+                                                  : 'hover:bg-muted/50'
+                                            )}
                                           >
-                                            <input
-                                              type="checkbox"
-                                              disabled={!canPlanDraft()}
-                                              checked={isSelected()}
-                                              onChange={() => toggleItemSelection(order, item)}
-                                              class="size-4 rounded text-primary focus:ring-ring cursor-pointer align-middle"
-                                            />
-                                          </td>
-                                          {/* Item Name & Active Badges (Only growing column) */}
-                                          <td class="py-2.5 px-3 w-full text-left">
-                                            <div class="font-medium text-foreground">{item.nama_barang}</div>
-                                            <div class="flex items-center gap-1.5 flex-wrap mt-1">
-                                              <Show when={(item.row_index ?? 0) < 0}>
-                                                <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
-                                                  {t('deliveryFlow.customItemBadge')}
-                                                </span>
+                                            {/* Checkbox */}
+                                            <td
+                                              class="py-2.5 px-3 w-px whitespace-nowrap text-right"
+                                              onClick={(e) => e.stopPropagation()}
+                                            >
+                                              <input
+                                                type="checkbox"
+                                                disabled={!canPlanDraft()}
+                                                checked={isSelected()}
+                                                onChange={() => toggleItemSelection(order, item)}
+                                                class="size-4 rounded text-primary focus:ring-ring cursor-pointer align-middle"
+                                              />
+                                            </td>
+                                            {/* Item Name & Active Badges (Only growing column) */}
+                                            <td class="py-2.5 px-3 w-full text-left">
+                                              <div class="font-medium text-foreground">{item.nama_barang}</div>
+                                              <div class="flex items-center gap-1.5 flex-wrap mt-1">
+                                                <Show when={(item.row_index ?? 0) < 0}>
+                                                  <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+                                                    {t('deliveryFlow.customItemBadge')}
+                                                  </span>
+                                                </Show>
+                                                <Show when={activeRunInfo()}>
+                                                  <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-status-pending/15 text-status-pending border border-status-pending/30">
+                                                    <IconTruckDelivery class="size-3" />
+                                                    {t('deliveryFlow.inRunBadge', { runId: activeRunInfo()!.runId, driver: activeRunInfo()!.driverName, qty: activeRunInfo()!.plannedQty })}
+                                                  </span>
+                                                </Show>
+                                                <Show when={item.keterangan || item.catatan || isClientPending()}>
+                                                  <div class="inline-flex items-center gap-1 text-[11px] text-status-pending font-medium">
+                                                    <IconAlertTriangle class="size-3 shrink-0" />
+                                                    <span>{item.keterangan || item.catatan || t('deliveryFlow.clientDelayRequest')}</span>
+                                                  </div>
+                                                </Show>
+                                              </div>
+                                              <Show when={draftEntry()?.note && !expanded()}>
+                                                <span class="mt-1 block break-words text-[11px] text-muted-foreground">{draftEntry()!.note}</span>
                                               </Show>
-                                              <Show when={activeRunInfo()}>
-                                                <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-status-pending/15 text-status-pending border border-status-pending/30">
-                                                  <IconTruckDelivery class="size-3" />
-                                                  {t('deliveryFlow.inRunBadge', { runId: activeRunInfo()!.runId, driver: activeRunInfo()!.driverName, qty: activeRunInfo()!.plannedQty })}
-                                                </span>
+                                            </td>
+                                            {/* Stock Status */}
+                                            <td class="py-2.5 px-3 w-px whitespace-nowrap text-right">
+                                              <Badge status={item.status_barang || '-'} kind="item" />
+                                            </td>
+                                            {/* Order Status */}
+                                            <td class="py-2.5 px-3 w-px whitespace-nowrap text-right">
+                                              <Badge status={item.status_order || '-'} />
+                                            </td>
+                                            {/* Remaining / Planned Qty */}
+                                            <td class="py-2.5 px-3 w-px whitespace-nowrap text-right text-muted-foreground font-medium tabular-nums">
+                                              <Show
+                                                when={draftEntry()}
+                                                fallback={
+                                                  <>
+                                                    <span class="font-bold text-foreground">{remaining}</span> / {item.jumlah || '0'} {item.satuan}
+                                                  </>
+                                                }
+                                              >
+                                                {(entry) => (
+                                                  <>
+                                                    <span class={cn('font-bold', plannedNum() !== remaining ? 'text-primary' : 'text-foreground')}>{entry().planned_qty}</span> / {item.jumlah || '0'} {item.satuan}
+                                                  </>
+                                                )}
                                               </Show>
-                                              <Show when={item.keterangan || item.catatan || isClientPending()}>
-                                                <div class="inline-flex items-center gap-1 text-[11px] text-status-pending font-medium">
-                                                  <IconAlertTriangle class="size-3 shrink-0" />
-                                                  <span>{item.keterangan || item.catatan || t('deliveryFlow.clientDelayRequest')}</span>
-                                                </div>
+                                            </td>
+                                            {/* Edit Qty Trigger */}
+                                            <td
+                                              class="py-2 px-2 w-px whitespace-nowrap text-right"
+                                              onClick={(e) => e.stopPropagation()}
+                                            >
+                                              <Show when={canPlanDraft()}>
+                                                <Button
+                                                  type="button"
+                                                  variant={expanded() ? 'secondary' : 'ghost'}
+                                                  size="icon"
+                                                  class="size-8 shrink-0"
+                                                  aria-expanded={expanded()}
+                                                  aria-label={expanded() ? t('deliveryFlow.doneEditing') : t('deliveryFlow.editQty')}
+                                                  onClick={() => openPlanItemEditor(order, item)}
+                                                >
+                                                  <Show when={expanded()} fallback={<IconPencil class="size-4" aria-hidden="true" />}>
+                                                    <IconCheck class="size-4" aria-hidden="true" />
+                                                  </Show>
+                                                </Button>
                                               </Show>
-                                            </div>
-                                          </td>
-                                          {/* Stock Status */}
-                                          <td class="py-2.5 px-3 w-px whitespace-nowrap text-right">
-                                            <Badge status={item.status_barang || '-'} kind="item" />
-                                          </td>
-                                          {/* Order Status */}
-                                          <td class="py-2.5 px-3 w-px whitespace-nowrap text-right">
-                                            <Badge status={item.status_order || '-'} />
-                                          </td>
-                                          {/* Remaining Qty */}
-                                          <td class="py-2.5 px-3 w-px whitespace-nowrap text-right text-muted-foreground font-medium tabular-nums">
-                                            <span class="font-bold text-foreground">{remaining}</span> / {item.jumlah || '0'} {item.satuan}
-                                          </td>
-                                        </tr>
+                                            </td>
+                                          </tr>
+                                          <Show when={canPlanDraft() && isSelected() && expanded()}>
+                                            <tr class="bg-muted/30" onClick={(e) => e.stopPropagation()}>
+                                              <td colspan={6} class="p-0">
+                                                <DraftItemInlineEditor
+                                                  itemKey={key}
+                                                  item={item}
+                                                  remaining={remaining}
+                                                  draft={draftEntry()!}
+                                                />
+                                              </td>
+                                            </tr>
+                                          </Show>
+                                        </>
                                       );
                                     }}
                                   </For>
@@ -3536,6 +3871,19 @@ export const DeliveryFlow: Component = () => {
                                   }}
                                 >
                                   <IconPrinter class="size-4" aria-hidden="true" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="icon"
+                                  class="size-9 lg:size-8"
+                                  aria-label={shareCopied() ? t('common.copied') : t('common.share')}
+                                  title={shareCopied() ? t('common.copied') : t('common.share')}
+                                  onClick={() => handleShareRun(run())}
+                                >
+                                  <Show when={shareCopied()} fallback={<IconShare class="size-4" aria-hidden="true" />}>
+                                    <IconCheck class="size-4 text-status-selesai" aria-hidden="true" />
+                                  </Show>
                                 </Button>
                                 <Show when={auth.can('shipping:print') && (run().items || []).some((it) => Boolean(it.customer?.trim()))}>
                                   <Button
