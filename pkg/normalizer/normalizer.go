@@ -359,6 +359,7 @@ func NormalizeRows(rawRows []model.RawOrderRow) []model.NormalizedItem {
 		currentCustomer    string
 		currentArea        string
 		currentOrderNumber string
+		pendingNewOrder    bool
 	)
 
 	customerAreaMap := make(map[string]string)
@@ -378,6 +379,7 @@ func NormalizeRows(rawRows []model.RawOrderRow) []model.NormalizedItem {
 		trimmedArea := NormalizeArea(raw.Area)
 
 		if cleanCust != "" {
+			pendingNewOrder = true
 			currentCustomer = cleanCust
 			custKey := strings.ToLower(strings.TrimSpace(cleanCust))
 			if trimmedArea != "" {
@@ -475,7 +477,9 @@ func NormalizeRows(rawRows []model.RawOrderRow) []model.NormalizedItem {
 			StatusBarang:       strings.TrimSpace(raw.StatusBarang),
 			Keterangan:         strings.TrimSpace(raw.Keterangan),
 			Catatan:            strings.TrimSpace(raw.Catatan),
+			StartsNewOrder:     pendingNewOrder,
 		})
+		pendingNewOrder = false
 	}
 
 	// Post-processing passes for cross-order customer area inheritance:
@@ -516,7 +520,7 @@ func GroupOrders(items []model.NormalizedItem) []model.Order {
 	for _, item := range items {
 		itemArea := NormalizeArea(item.Area)
 		// If item matches the current order's customer and date, append to it
-		if currentOrder != nil && item.Customer == currentOrder.Customer && item.Tanggal.Equal(currentOrder.Tanggal) {
+		if currentOrder != nil && !item.StartsNewOrder && item.Customer == currentOrder.Customer && item.Tanggal.Equal(currentOrder.Tanggal) {
 			if currentOrder.Area == "" && itemArea != "" {
 				currentOrder.Area = itemArea
 			}

@@ -915,20 +915,14 @@ func TestNormalizeRows_StatusOrderNormalization(t *testing.T) {
 			StatusOrder: "",
 		},
 		{
-			Tanggal:     "02/01/2026",
-			Customer:    "RS Narmada",
 			NamaBarang:  "Item 2",
 			StatusOrder: "-",
 		},
 		{
-			Tanggal:     "02/01/2026",
-			Customer:    "RS Narmada",
 			NamaBarang:  "Item 3",
 			StatusOrder: "  -  ",
 		},
 		{
-			Tanggal:     "02/01/2026",
-			Customer:    "RS Narmada",
 			NamaBarang:  "Item 4",
 			StatusOrder: "SELESAI",
 		},
@@ -1245,5 +1239,88 @@ func TestNormalizeRows_IgnoredSourceLeadTime(t *testing.T) {
 	}
 	if items[1].LeadTimePengiriman != "" {
 		t.Errorf("expected item 1 lead time '' (unfinished item), got %q", items[1].LeadTimePengiriman)
+	}
+}
+
+func TestGroupOrders_ExplicitCustomerCellStartsNewOrder(t *testing.T) {
+	rawRows := []model.RawOrderRow{
+		{
+			Tanggal:    "09/11/2026",
+			Customer:   "PKM UBUNG",
+			Area:       "Lombok Tengah",
+			NamaBarang: "Aquades 20 liter",
+		},
+		{
+			// Blank customer cell: belongs to first PKM UBUNG order
+			NamaBarang: "Kartu Golda",
+		},
+		{
+			// Explicit customer cell with same name on same date: starts second order
+			Customer:   "PKM UBUNG",
+			Area:       "Lombok Tengah",
+			NamaBarang: "Alat Hb Mission",
+		},
+		{
+			// Blank customer cell: belongs to second PKM UBUNG order
+			NamaBarang: "Stik HB",
+		},
+		{
+			// Explicit customer cell with EP code on same date: starts third order
+			Tanggal:    "30/11/2026",
+			Customer:   "PKM UBUNG\nEP-01M7XW2YMX447ZSK7CD3A59AG3",
+			Area:       "Lombok Tengah",
+			NamaBarang: "Oxymeter Yuwell",
+		},
+		{
+			// Explicit customer cell with different EP code on same date: starts fourth order
+			Customer:   "PKM UBUNG\nEP-01M7XXSE1GKST6RFCVJ7W7P44T",
+			Area:       "Lombok Tengah",
+			NamaBarang: "Thermometer Digital",
+		},
+		{
+			// Spacer row with customer name and empty NamaBarang: should mark next item as new order
+			Customer: "PKM UBUNG",
+			Area:     "Lombok Tengah",
+		},
+		{
+			NamaBarang: "Otoscope",
+		},
+		{
+			// Standalone EP cell on next row: attaches EP to current order without splitting
+			Customer:   "EP-01M7Y2H336VABHZWPFK8HG3H7V",
+			NamaBarang: "Needle holder",
+		},
+	}
+
+	items := normalizer.NormalizeRows(rawRows)
+	orders := normalizer.GroupOrders(items)
+
+	if len(orders) != 5 {
+		t.Fatalf("expected 5 orders, got %d: %+v", len(orders), orders)
+	}
+
+	expected := []struct {
+		itemCount   int
+		orderNumber string
+		firstItem   string
+	}{
+		{2, "", "Aquades 20 liter"},
+		{2, "", "Alat Hb Mission"},
+		{1, "EP-01M7XW2YMX447ZSK7CD3A59AG3", "Oxymeter Yuwell"},
+		{1, "EP-01M7XXSE1GKST6RFCVJ7W7P44T", "Thermometer Digital"},
+		{2, "EP-01M7Y2H336VABHZWPFK8HG3H7V", "Otoscope"},
+	}
+
+	for i, exp := range expected {
+		got := orders[i]
+		if len(got.Items) != exp.itemCount {
+			t.Errorf("order[%d] expected %d items, got %d", i, exp.itemCount, len(got.Items))
+		}
+		if got.OrderNumber != exp.orderNumber {
+			t.Errorf("order[%d] expected OrderNumber %q, got %q", i, exp.orderNumber, got.OrderNumber)
+		}
+		if len(got.Items) > 0 && got.Items[0].NamaBarang != exp.firstItem {
+			t.Errorf("order[%d] expected first item %q, got %q", i, exp.firstItem, got.Items[0].NamaBarang)
+		}
 	}
 }

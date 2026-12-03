@@ -50,6 +50,7 @@ type NormalizedItem struct {
 	StatusBarang       string    `json:"status_barang"`
 	Keterangan         string    `json:"keterangan"`
 	Catatan            string    `json:"catatan"`
+	StartsNewOrder     bool      `json:"-"`
 }
 
 // Order represents a grouped order belonging to a specific customer on a specific date,
