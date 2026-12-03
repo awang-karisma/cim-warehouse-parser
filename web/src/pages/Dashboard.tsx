@@ -392,7 +392,7 @@ export const Dashboard: Component = () => {
         pointHoverRadius: 5,
         borderWidth: 2,
         tension: 0.25,
-        spanGaps: false,
+        spanGaps: true,
       })),
     };
   });

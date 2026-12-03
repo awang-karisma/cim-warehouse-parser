@@ -214,7 +214,7 @@ export const dict = {
     stackedBarChart: "Stacked bars",
     noDailyOrders: "No orders in this range",
     statusTrend: "Order Status Over Time",
-    statusTrendDesc: "Latest observation each WITA day; gaps mean no sync",
+    statusTrendDesc: "Latest observation each WITA day; line connects across unsynced days",
     noStatusHistory: "No status history yet; trends begin after a successful sync",
     otherStatus: "Other",
     dailyOrdersPoint: "{{date}}: {{count}} orders",

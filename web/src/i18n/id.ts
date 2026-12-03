@@ -212,7 +212,7 @@ export const dict: RawDictionary = {
     stackedBarChart: "Batang bertumpuk",
     noDailyOrders: "Tidak ada pesanan pada rentang ini",
     statusTrend: "Perubahan Status Pesanan",
-    statusTrendDesc: "Pengamatan terbaru tiap hari WITA; jeda berarti tidak ada sinkronisasi",
+    statusTrendDesc: "Pengamatan terbaru tiap hari WITA; garis terhubung melewati hari tanpa sinkronisasi",
     noStatusHistory: "Belum ada riwayat status; tren dimulai setelah sinkronisasi berhasil",
     otherStatus: "Lainnya",
     dailyOrdersPoint: "{{date}}: {{count}} pesanan",
