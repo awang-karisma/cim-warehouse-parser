@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/awang-karisma/warehouse-parser/internal/teststorage"
 	"github.com/awang-karisma/warehouse-parser/pkg/api"
-	"github.com/awang-karisma/warehouse-parser/pkg/storage"
 	"github.com/awang-karisma/warehouse-parser/pkg/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
@@ -71,9 +71,9 @@ func TestTelemetryMiddleware_CorrelationAndErrorLogging(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
 
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
-		t.Fatalf("storage.New failed: %v", err)
+		t.Fatalf("teststorage.OpenSQLite failed: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 

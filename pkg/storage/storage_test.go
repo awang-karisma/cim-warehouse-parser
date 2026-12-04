@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awang-karisma/warehouse-parser/internal/teststorage"
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
 	"github.com/awang-karisma/warehouse-parser/pkg/storage"
@@ -180,33 +181,19 @@ func createSampleData() ([]model.NormalizedItem, []model.Order) {
 	return items, orders
 }
 
-func TestNew_Memory(t *testing.T) {
-	store, err := storage.New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create memory storage: %v", err)
-	}
-	defer store.Close()
-
-	if store.DB() == nil {
-		t.Fatal("expected non-nil DB handle")
-	}
-
-	// Verify tables created
-	tables := []string{"orders", "items", "sync_history"}
-	for _, tbl := range tables {
-		var name string
-		err := store.DB().QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name=?", tbl).Scan(&name)
-		if err != nil {
-			t.Errorf("table %q was not created: %v", tbl, err)
-		}
+func TestOpenSQLiteRejectsMemory(t *testing.T) {
+	store, err := storage.Open(t.Context(), storage.Options{Driver: storage.SQLite, Path: ":memory:"})
+	if err == nil {
+		store.Close()
+		t.Fatal("expected in-memory SQLite startup to fail")
 	}
 }
 
-func TestNew_File(t *testing.T) {
+func TestOpenSQLiteInitializedFile(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := filepath.Join(tempDir, "warehouse.db")
 
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to create file storage: %v", err)
 	}
@@ -229,7 +216,7 @@ func TestNew_File(t *testing.T) {
 
 func TestSyncMirror_AndQueries(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -474,7 +461,7 @@ func TestSyncMirror_AndQueries(t *testing.T) {
 
 func TestSyncMirror_AtomicRollback(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -536,7 +523,7 @@ func TestSyncMirror_AtomicRollback(t *testing.T) {
 
 func TestSyncMirror_MirrorOverwritesPrevious(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -600,7 +587,7 @@ func TestSyncMirror_MirrorOverwritesPrevious(t *testing.T) {
 
 func TestRecordSync(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -628,7 +615,7 @@ func TestRecordSync(t *testing.T) {
 
 func TestHasSynced(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -669,7 +656,7 @@ func TestHasSynced(t *testing.T) {
 
 func TestGetSyncHistory(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -715,7 +702,7 @@ func TestGetSyncHistory(t *testing.T) {
 
 func TestGetCustomersAndAreas(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -765,7 +752,7 @@ func TestGetCustomersAndAreas(t *testing.T) {
 
 func TestSearchAll(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -804,7 +791,7 @@ func TestSearchAll(t *testing.T) {
 
 func TestGetOrders_StatusFilter(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -835,7 +822,7 @@ func TestGetOrders_StatusFilter(t *testing.T) {
 
 func TestGetOrders_CancellationStatusFilter(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -1015,7 +1002,7 @@ func TestGetOrders_CancellationStatusFilter(t *testing.T) {
 
 func TestGetTableStats(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -1043,7 +1030,7 @@ func TestGetTableStats(t *testing.T) {
 
 func TestStorage_AreaNormalizationAndCaseInsensitiveQuery(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -1154,7 +1141,7 @@ func TestStorage_AreaNormalizationAndCaseInsensitiveQuery(t *testing.T) {
 
 func TestStorage_CustomerAliases(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create memory store: %v", err)
 	}
@@ -1298,7 +1285,7 @@ func TestStorage_CustomerAliases(t *testing.T) {
 
 func TestStorage_SetCustomerAliasCanonicalizesExistingRows(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create memory store: %v", err)
 	}
@@ -1357,7 +1344,7 @@ func TestStorage_SetCustomerAliasCanonicalizesExistingRows(t *testing.T) {
 }
 func TestStorage_DeliveriesSyncAndQuery(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create memory store: %v", err)
 	}
@@ -1515,8 +1502,8 @@ func TestStorage_DeliveriesMigrationBackfill(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// First storage open adopts and repairs the unversioned fixture.
-	store2, err := storage.New(dbPath)
+	// The offline migration adopts and repairs the unversioned fixture.
+	store2, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to reopen store: %v", err)
 	}
@@ -1559,8 +1546,8 @@ func TestStorage_DeliveriesMigrationRepair(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// First storage open adopts and repairs the unversioned fixture.
-	store2, err := storage.New(dbPath)
+	// The offline migration adopts and repairs the unversioned fixture.
+	store2, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to reopen store: %v", err)
 	}
@@ -1594,7 +1581,7 @@ func TestStorage_DeliveriesMigrationRepair(t *testing.T) {
 func TestStorage_DeliveriesSyncMirrorRawBlobs(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "sync_raw_blobs.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to create store: %v", err)
 	}
@@ -1732,10 +1719,10 @@ func TestDateMigration_LegacyDDMMYYYY(t *testing.T) {
 	}
 	db.Close()
 
-	// 2. Open via storage.New() which runs migrate() and migrateTanggal()
-	store, err := storage.New(dbPath)
+	// 2. Run the offline migration before opening the legacy database.
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
-		t.Fatalf("storage.New failed on legacy db: %v", err)
+		t.Fatalf("migration or open failed on legacy db: %v", err)
 	}
 	defer store.Close()
 
@@ -1834,7 +1821,7 @@ func TestDateMigration_LegacyDDMMYYYY(t *testing.T) {
 func TestDateFilter_ISOAndLegacyAndInvalid(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "filter_dates.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("storage.New failed: %v", err)
 	}
@@ -1911,7 +1898,7 @@ func TestDateFilter_ISOAndLegacyAndInvalid(t *testing.T) {
 
 func TestExportCustomerAliasesJSON(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("storage.New failed: %v", err)
 	}
@@ -1969,7 +1956,7 @@ func TestExportCustomerAliasesJSON(t *testing.T) {
 
 func TestImportCustomerAliasesJSON_MergeAndReplace(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("storage.New failed: %v", err)
 	}
@@ -2041,7 +2028,7 @@ func TestImportCustomerAliasesJSON_MergeAndReplace(t *testing.T) {
 
 func TestImportCustomerAliasesJSON_DuplicatesAndOmittedArea(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("storage.New failed: %v", err)
 	}
@@ -2098,7 +2085,7 @@ func TestImportCustomerAliasesJSON_DuplicatesAndOmittedArea(t *testing.T) {
 
 func TestImportCustomerAliasesJSON_ValidationAndAtomicity(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("storage.New failed: %v", err)
 	}
@@ -2189,7 +2176,7 @@ func TestImportCustomerAliasesJSON_ValidationAndAtomicity(t *testing.T) {
 
 func TestImportCustomerAliasesJSON_CascadeToOrdersAndItems(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("storage.New failed: %v", err)
 	}
@@ -2238,7 +2225,7 @@ func TestImportCustomerAliasesJSON_CascadeToOrdersAndItems(t *testing.T) {
 func TestGetOrdersAndItems_FilteringAndSorting(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "test_filtering_sorting.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -2364,7 +2351,7 @@ func TestGetOrdersAndItems_FilteringAndSorting(t *testing.T) {
 }
 func TestSyncMirror_CustomerAreaInheritance(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -2511,7 +2498,7 @@ func TestSyncMirror_CustomerAreaInheritance(t *testing.T) {
 
 func TestUserCRUD(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -2645,7 +2632,7 @@ func TestUserCRUD(t *testing.T) {
 
 func TestClearData(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -2704,7 +2691,7 @@ func TestClearData(t *testing.T) {
 
 func TestStorage_StatusNormalizationHyphenAndEmpty(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to init storage: %v", err)
 	}
@@ -2803,7 +2790,7 @@ func TestStorage_StatusNormalizationHyphenAndEmpty(t *testing.T) {
 
 func TestStorage_DeliveryStatsAndSorting(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to init storage: %v", err)
 	}
@@ -2914,7 +2901,7 @@ func TestStorage_DeliveryStatsAndSorting(t *testing.T) {
 
 func TestStorage_WorkdayPolicies(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to open storage: %v", err)
 	}
@@ -3071,7 +3058,7 @@ func TestStorage_WorkdayPolicies(t *testing.T) {
 
 func TestAccurateSessionPersistence(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "accurate_test.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -3193,7 +3180,7 @@ func TestAccurateSessionPersistence(t *testing.T) {
 
 func TestStorage_PageDesigns(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create memory storage: %v", err)
 	}
@@ -3342,7 +3329,7 @@ func TestStorage_PageDesigns(t *testing.T) {
 }
 func TestStorage_LabelLayoutPresets(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to open storage: %v", err)
 	}
@@ -3523,7 +3510,7 @@ func TestStatusTrendRejectsMalformedSnapshotAndIgnoresErrorSync(t *testing.T) {
 
 func TestPageDesignPresetSettingsPersistenceAndDefaults(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("storage.New failed: %v", err)
 	}
@@ -3598,7 +3585,7 @@ func TestLegacyPageDesignSchemaAddsSettingsDefaults(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("opening legacy database failed: %v", err)
 	}
@@ -4007,7 +3994,7 @@ func TestDashboardPressure_RankingAndTieBreaking(t *testing.T) {
 func TestDashboardPressure_CustomerAreaAmbiguity(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "pressure_area.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4151,7 +4138,7 @@ func TestDashboardPressure_LeadTimeAndWeighting(t *testing.T) {
 }
 
 func TestDatalogger(t *testing.T) {
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -4287,7 +4274,7 @@ func TestDatalogger(t *testing.T) {
 }
 
 func TestDataloggerDateOverlapFilterAndPagination(t *testing.T) {
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -4352,7 +4339,7 @@ func TestDataloggerDateOverlapFilterAndPagination(t *testing.T) {
 
 func TestDataloggerProfiles(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "profiles.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -4634,7 +4621,7 @@ func TestDataloggerProfiles(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
-	store, err = storage.New(dbPath)
+	store, err = storage.Open(ctx, storage.Options{Driver: storage.SQLite, Path: dbPath})
 	if err != nil {
 		t.Fatalf("reopen storage failed: %v", err)
 	}

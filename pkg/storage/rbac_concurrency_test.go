@@ -10,7 +10,7 @@ import (
 
 func TestRevokingActorDuringRoleWriteCannotCommitStaleAuthority(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
-		s, err := New(filepath.Join(t.TempDir(), "rbac.db"))
+		s, err := openSQLiteFixture(t, filepath.Join(t.TempDir(), "rbac.db"))
 		if err != nil { t.Fatal(err) }
 		defer s.Close()
 		testRevokingActorDuringRoleWrite(t, s)

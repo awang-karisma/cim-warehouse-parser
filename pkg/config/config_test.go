@@ -3,6 +3,7 @@ package config_test
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -365,25 +366,71 @@ func TestPostHogConfig(t *testing.T) {
 func TestDatabaseConfiguration(t *testing.T) {
 	const secret = "sentinel-database-password"
 	t.Setenv("JWT_SECRET", "dummy")
-	for _, tc := range []struct { driver, url string; valid bool }{
-		{"sqlite", "", true},
-		{"sqlite", "postgres://user:" + secret + "@localhost/db", false},
-		{"postgres", "", false},
-		{"postgres", "https://user:" + secret + "@localhost/db", false},
-		{"postgres", "postgres://user:" + secret + "@localhost/db", true},
-		{"unknown", "", false},
+	envFile := filepath.Join(t.TempDir(), "empty.env")
+	if err := os.WriteFile(envFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, driver, url, path, wantPath, wantErr string }{
+		{"sqlite default", "sqlite", "", "", "data/warehouse.db", ""},
+		{"sqlite explicit", "sqlite", "", " custom.db ", "custom.db", ""},
+		{"sqlite rejects URL", "sqlite", "postgres://user:" + secret + "@localhost/db", "", "", "DATABASE_URL must be empty when DB_DRIVER=sqlite"},
+		{"postgres missing URL", "postgres", "", "", "", "DATABASE_URL is required when DB_DRIVER=postgres"},
+		{"postgres whitespace URL", "postgres", " ", "", "", "DATABASE_URL is required when DB_DRIVER=postgres"},
+		{"postgres wrong scheme", "postgres", "https://user:" + secret + "@localhost/db", "", "", "invalid PostgreSQL database URL"},
+		{"postgres malformed URL", "postgres", "postgres://user:" + secret + "@%zz/db", "", "", "invalid PostgreSQL database URL"},
+		{"postgres default path", "postgres", "postgres://user:" + secret + "@localhost/db", "", "", ""},
+		{"postgres explicit path", " postgres ", " postgresql://localhost/db ", " source.db ", "source.db", ""},
+		{"invalid driver", "unknown", "", "", "", "invalid DB_DRIVER: must be sqlite or postgres"},
 	} {
-		t.Run(tc.driver+"-"+strings.Split(tc.url, ":")[0], func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DB_DRIVER", tc.driver)
 			t.Setenv("DATABASE_URL", tc.url)
-			cfg, err := config.Load()
-			if (err == nil) != tc.valid { t.Fatalf("config validity: %v", err) }
-			if err != nil && strings.Contains(err.Error(), secret) { t.Fatal("error leaked database password") }
-			if cfg != nil {
-				encoded, err := json.Marshal(cfg)
-				if err != nil { t.Fatal(err) }
-				if strings.Contains(string(encoded), secret) { t.Fatal("JSON leaked database password") }
+			t.Setenv("DB_PATH", tc.path)
+			cfg, err := config.Load(envFile)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				if strings.Contains(err.Error(), secret) {
+					t.Fatal("error leaked database password")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.DBPath != tc.wantPath {
+				t.Fatalf("path = %q, want %q", cfg.DBPath, tc.wantPath)
+			}
+			encoded, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(encoded), secret) {
+				t.Fatal("JSON leaked database password")
 			}
 		})
+	}
+}
+
+func TestDatabaseDotenvPrecedence(t *testing.T) {
+	t.Setenv("JWT_SECRET", "dummy")
+	for _, key := range []string{"DB_DRIVER", "DATABASE_URL"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("DB_PATH", "override.db")
+	file := filepath.Join(t.TempDir(), "config.env")
+	if err := os.WriteFile(file, []byte("DB_DRIVER=postgres\nDATABASE_URL=postgresql://localhost/example\nDB_PATH=dotenv.db\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DBDriver != "postgres" || cfg.DatabaseURL != "postgresql://localhost/example" || cfg.DBPath != "override.db" {
+		t.Fatalf("unexpected database configuration: driver=%q path=%q", cfg.DBDriver, cfg.DBPath)
 	}
 }

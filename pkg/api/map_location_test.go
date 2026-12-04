@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awang-karisma/warehouse-parser/internal/teststorage"
 	"github.com/awang-karisma/warehouse-parser/pkg/api"
 	"github.com/awang-karisma/warehouse-parser/pkg/config"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
@@ -108,7 +109,7 @@ func TestCustomerLocationEndpointAndRBAC(t *testing.T) {
 }
 
 func TestMapTileProxyInvalidationAndRBAC(t *testing.T) {
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatal(err)
 	}

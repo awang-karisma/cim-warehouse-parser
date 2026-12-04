@@ -12,7 +12,7 @@ import (
 )
 
 func TestCustomerLocationCRUDAndValidation(t *testing.T) {
-	store, err := New(":memory:")
+	store, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestCustomerLocationCRUDAndValidation(t *testing.T) {
 }
 
 func TestCustomerLocationJoinsMigrationSurvivalAndExportImport(t *testing.T) {
-	store, err := New(":memory:")
+	store, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestCustomerLocationJoinsMigrationSurvivalAndExportImport(t *testing.T) {
 	}
 
 	// Import into fresh storage
-	store2, err := New(":memory:")
+	store2, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage 2: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestCustomerLocationJoinsMigrationSurvivalAndExportImport(t *testing.T) {
 }
 
 func TestCustomerDetailsAndAppSettings(t *testing.T) {
-	store, err := New(":memory:")
+	store, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}

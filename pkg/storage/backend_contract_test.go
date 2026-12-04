@@ -64,7 +64,7 @@ func TestPostgresMigrationProvider(t *testing.T) {
 
 func TestBackendContract(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
-		store, err := Open(context.Background(), Options{Driver: SQLite, Path: filepath.Join(t.TempDir(), "contract.db")})
+		store, err := openSQLiteFixture(t, filepath.Join(t.TempDir(), "contract.db"))
 		if err != nil { t.Fatal(err) }
 		defer store.Close()
 		testBackendRuntime(t, store)
@@ -176,10 +176,11 @@ func TestBackendMigrationContract(t *testing.T) {
 		t.Run(string(driver), func(t *testing.T) {
 			ctx := context.Background()
 			var db *sql.DB
-			opts := Options{Driver: driver, Path: filepath.Join(t.TempDir(), "migration.db")}
+			opts := Options{Driver: driver}
 			var err error
 			if driver == SQLite {
-				db, err = openSQLite(opts.Path, false)
+				opts.Path = filepath.Join(t.TempDir(), "migration.db")
+				db, err = openSQLite(opts.Path, "rwc")
 				if err != nil { t.Fatal(err) }
 				t.Cleanup(func() { _ = db.Close() })
 			} else {
@@ -225,7 +226,7 @@ func TestBackendMigrationRollback(t *testing.T) {
 			var db *sql.DB
 			var err error
 			if driver == SQLite {
-				db, err = openSQLite(filepath.Join(t.TempDir(), "failure.db"), false)
+				db, err = openSQLite(filepath.Join(t.TempDir(), "failure.db"), "rwc")
 				if err != nil { t.Fatal(err) }
 				t.Cleanup(func() { _ = db.Close() })
 			} else { db, _ = postgresFixture(t) }

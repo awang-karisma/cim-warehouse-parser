@@ -32,6 +32,85 @@ func TestSQLiteMigrationCommands(t *testing.T) {
 	if _, err = Open(ctx, opts); err == nil { t.Fatal("server opened future version") }
 }
 
+func TestSQLiteStartupRequiresMigration(t *testing.T) {
+	ctx := context.Background()
+	parent := filepath.Join(t.TempDir(), "nested")
+	path := filepath.Join(parent, "warehouse.db")
+	opts := Options{Driver: SQLite, Path: path}
+	if s, err := Open(ctx, opts); err == nil {
+		_ = s.Close()
+		t.Fatal("opened missing database")
+	} else if !strings.Contains(err.Error(), "run warehouse-server db up") {
+		t.Fatalf("missing migration instruction: %v", err)
+	}
+	if _, err := os.Stat(parent); !os.IsNotExist(err) { t.Fatalf("open created parent: %v", err) }
+	if _, err := Open(ctx, Options{Driver: SQLite, Path: ":memory:"}); err == nil { t.Fatal("opened in-memory database") }
+
+	path = filepath.Join(t.TempDir(), "legacy.db")
+	opts.Path = path
+	db, err := sql.Open("sqlite", path)
+	if err != nil { t.Fatal(err) }
+	if _, err := db.Exec(`CREATE TABLE legacy_data (value TEXT); INSERT INTO legacy_data VALUES ('preserved')`); err != nil { t.Fatal(err) }
+	if err := db.Close(); err != nil { t.Fatal(err) }
+	before, err := os.ReadFile(path)
+	if err != nil { t.Fatal(err) }
+	if s, err := Open(ctx, opts); err == nil {
+		_ = s.Close()
+		t.Fatal("opened unversioned database")
+	} else if !strings.Contains(err.Error(), "run warehouse-server db up") {
+		t.Fatalf("missing migration instruction: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(before) { t.Fatalf("unversioned database changed: %v", err) }
+	db, err = sql.Open("sqlite", path)
+	if err != nil { t.Fatal(err) }
+	var value string
+	if err := db.QueryRow(`SELECT value FROM legacy_data`).Scan(&value); err != nil || value != "preserved" { t.Fatalf("legacy row: %q %v", value, err) }
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name='goose_db_version'`).Scan(&count); err != nil || count != 0 { t.Fatalf("goose table created: %d %v", count, err) }
+	if err := db.Close(); err != nil { t.Fatal(err) }
+	if _, _, err := RunMigration(ctx, opts, "up", 0); err != nil { t.Fatal(err) }
+	s, err := Open(ctx, opts)
+	if err != nil { t.Fatal(err) }
+	defer s.Close()
+	if err := s.db.QueryRow(`SELECT value FROM legacy_data`).Scan(&value); err != nil || value != "preserved" { t.Fatalf("migrated row: %q %v", value, err) }
+}
+
+func TestSQLiteImportSourceValidation(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "source.db")
+	if _, _, _, err := openSQLiteImportSource(ctx, path); err == nil || !strings.Contains(err.Error(), "DB_PATH") { t.Fatalf("missing source: %v", err) }
+	if _, err := os.Stat(path); !os.IsNotExist(err) { t.Fatalf("source was created: %v", err) }
+	opts := Options{Driver: SQLite, Path: path}
+	if _, _, err := RunMigration(ctx, opts, "up", 0); err != nil { t.Fatal(err) }
+	if _, _, err := RunMigration(ctx, opts, "down", 1); err != nil { t.Fatal(err) }
+	if _, _, _, err := openSQLiteImportSource(ctx, path); err == nil || !strings.Contains(err.Error(), "warehouse-server db up") { t.Fatalf("old source: %v", err) }
+	if _, _, err := RunMigration(ctx, opts, "up", 0); err != nil { t.Fatal(err) }
+	db, tx, normalized, err := openSQLiteImportSource(ctx, path+"?ignored=1")
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
+	defer tx.Rollback()
+	if normalized != path { t.Fatalf("source path = %q, want %q", normalized, path) }
+}
+
+func TestSQLiteStartupIntegrity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "corrupt.db")
+	original := []byte("not a SQLite database")
+	if err := os.WriteFile(path, original, 0600); err != nil { t.Fatal(err) }
+	opts := Options{Driver: SQLite, Path: path}
+	if s, err := Open(context.Background(), opts); err == nil {
+		_ = s.Close()
+		t.Fatal("corrupt database opened")
+	} else if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "integrity") {
+		t.Fatalf("unexpected open error: %v", err)
+	}
+	if _, _, err := RunMigration(context.Background(), opts, "up", 0); err == nil || !strings.Contains(err.Error(), "integrity") {
+		t.Fatalf("unexpected migration error: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(original) { t.Fatalf("database changed: %v", err) }
+}
+
 func TestSQLiteBaselineFailureRollsBack(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	db, err := sql.Open("sqlite", path)
@@ -45,7 +124,7 @@ func TestSQLiteBaselineFailureRollsBack(t *testing.T) {
 	CREATE TRIGGER deny_repair BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'blocked repair'); END;`)
 	if err != nil { t.Fatal(err) }
 	_ = db.Close()
-	if s, err := Open(context.Background(), Options{Path: path}); err == nil { _ = s.Close(); t.Fatal("expected repair failure") }
+	if _, _, err := RunMigration(context.Background(), Options{Path: path}, "up", 0); err == nil { t.Fatal("expected repair failure") }
 	db, err = sql.Open("sqlite", path)
 	if err != nil { t.Fatal(err) }
 	var status string
@@ -54,6 +133,7 @@ func TestSQLiteBaselineFailureRollsBack(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='orders'`).Scan(&count); err != nil || count != 0 { t.Fatalf("baseline DDL persisted: %d %v", count, err) }
 	if _, err := db.Exec(`DROP TRIGGER deny_repair`); err != nil { t.Fatal(err) }
 	_ = db.Close()
+	if _, _, err := RunMigration(context.Background(), Options{Path: path}, "up", 0); err != nil { t.Fatal(err) }
 	s, err := Open(context.Background(), Options{Path: path})
 	if err != nil { t.Fatal(err) }
 	defer s.Close()
@@ -63,7 +143,7 @@ func TestSQLiteBaselineFailureRollsBack(t *testing.T) {
 func TestSQLiteDeliverySortMigration(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "migration.db")
-	db, err := openSQLite(path, false)
+	db, err := openSQLite(path, "rwc")
 	if err != nil { t.Fatal(err) }
 	provider, err := sqliteProvider(db)
 	if err != nil { t.Fatal(err) }
@@ -87,7 +167,7 @@ func TestSQLiteDeliverySortMigration(t *testing.T) {
 	opts := Options{Path: path}
 	if current, _, err := RunMigration(ctx, opts, "down", 1); err != nil || current != 1 { t.Fatalf("down: %d %v", current, err) }
 	if s, err := Open(ctx, opts); err == nil { _ = s.Close(); t.Fatal("opened outdated schema") }
-	db, err = openSQLite(path, false)
+	db, err = openSQLite(path, "rw")
 	if err != nil { t.Fatal(err) }
 	var columns int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('deliveries') WHERE name='delivery_sort_date'`).Scan(&columns); err != nil || columns != 0 { t.Fatalf("down column: %d %v", columns, err) }
@@ -95,7 +175,7 @@ func TestSQLiteDeliverySortMigration(t *testing.T) {
 	if err := db.QueryRow(`SELECT delivery_date, shipped_quantity FROM deliveries WHERE id=10`).Scan(&raw, &qty); err != nil || raw != "07/01/2026" || qty != "3" { t.Fatalf("down data: %q %q %v", raw, qty, err) }
 	if err := db.Close(); err != nil { t.Fatal(err) }
 	if current, _, err := RunMigration(ctx, opts, "up", 0); err != nil || current != 2 { t.Fatalf("re-up: %d %v", current, err) }
-	db, err = openSQLite(path, false)
+	db, err = openSQLite(path, "rw")
 	if err != nil { t.Fatal(err) }
 	defer db.Close()
 	check("asc", []string{"2026-01-07", "2026-02-03", "not scheduled"})
@@ -104,7 +184,7 @@ func TestSQLiteDeliverySortMigration(t *testing.T) {
 func TestSQLiteDeliverySortBackfillFailure(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "failed.db")
-	db, err := openSQLite(path, false)
+	db, err := openSQLite(path, "rwc")
 	if err != nil { t.Fatal(err) }
 	provider, err := sqliteProvider(db)
 	if err != nil { t.Fatal(err) }

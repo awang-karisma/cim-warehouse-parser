@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"github.com/awang-karisma/warehouse-parser/pkg/normalizer"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -29,7 +30,7 @@ const (
 
 type Options struct {
 	Driver Driver
-	Path string
+	Path string // SQLite runtime path or optional PostgreSQL import source.
 	DSN string
 }
 
@@ -83,6 +84,11 @@ func openPostgres(ctx context.Context, dsn string) (*sql.DB, error) {
 	if err != nil { return nil, errors.New("invalid PostgreSQL database URL") }
 	config.RuntimeParams["timezone"] = "UTC"
 	db := stdlib.OpenDB(*config)
+	if config.ConnectTimeout == 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
 	if err := db.PingContext(ctx); err != nil { _ = db.Close(); return nil, errors.New("failed to connect to PostgreSQL") }
 	return db, nil
 }
@@ -135,9 +141,27 @@ func sortMigrationDown(ctx context.Context, tx *queryTx) error {
 	return err
 }
 
+type schemaQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func checkSQLiteIntegrity(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) error {
+	var result string
+	if err := q.QueryRowContext(ctx, `PRAGMA integrity_check(1)`).Scan(&result); err != nil {
+		return fmt.Errorf("integrity check failed: %w", err)
+	}
+	if result != "ok" {
+		return errors.New("integrity check failed")
+	}
+	return nil
+}
+
 // schemaVersion validates the applied Goose history against the compiled catalog
 // without creating metadata. Goose's version zero is just an initialization marker.
-func schemaVersion(ctx context.Context, db *sql.DB) (int64, error) {
+func schemaVersion(ctx context.Context, db schemaQuerier) (int64, error) {
 	var exists bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='goose_db_version')`).Scan(&exists); err != nil { return 0, err }
 	if !exists { return 0, nil }
@@ -151,7 +175,7 @@ func postgresSchemaVersion(ctx context.Context, db *sql.DB) (int64, error) {
 	return readSchemaHistory(ctx, db)
 }
 
-func readSchemaHistory(ctx context.Context, db *sql.DB) (int64, error) {
+func readSchemaHistory(ctx context.Context, db schemaQuerier) (int64, error) {
 	rows, err := db.QueryContext(ctx, `SELECT version_id, is_applied FROM goose_db_version ORDER BY id DESC`)
 	if err != nil { return 0, err }
 	defer rows.Close()
@@ -175,7 +199,9 @@ func readSchemaHistory(ctx context.Context, db *sql.DB) (int64, error) {
 	return current, nil
 }
 
-func sqliteMemory(path string) bool { return strings.HasPrefix(path, ":memory:") || strings.Contains(path, "mode=memory") }
+func sqliteMemory(path string) bool {
+	return strings.HasPrefix(path, ":memory:") || strings.HasPrefix(path, "file::memory:") || strings.Contains(path, "mode=memory")
+}
 
 func sqliteFilePath(path string) (string, error) {
 	if strings.HasPrefix(path, "file:") {
@@ -187,26 +213,33 @@ func sqliteFilePath(path string) (string, error) {
 	return strings.SplitN(path, "?", 2)[0], nil
 }
 
-func openSQLite(path string, readOnly bool) (*sql.DB, error) {
-	dsn := path
-	if readOnly {
-		file, err := sqliteFilePath(path)
-		if err != nil { return nil, err }
-		file, err = filepath.Abs(file)
-		if err != nil { return nil, err }
-		dsn = (&url.URL{Scheme: "file", Path: file}).String() + "?mode=ro"
-	} else {
-		if !strings.Contains(path, "_pragma=journal_mode") && !strings.Contains(path, "_pragma=busy_timeout") {
-			sep := "?"; if strings.Contains(dsn, "?") { sep = "&" }
-			dsn += sep + "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
-		}
-		sep := "?"; if strings.Contains(dsn, "?") { sep = "&" }
-		dsn += sep + "_txlock=immediate"
-	}
-	db, err := sql.Open("sqlite", dsn)
+func openSQLite(path, mode string) (*sql.DB, error) {
+	if strings.TrimSpace(path) == "" || sqliteMemory(path) { return nil, errors.New("SQLite file path required") }
+	if mode != "ro" && mode != "rw" && mode != "rwc" { return nil, errors.New("invalid SQLite open mode") }
+	file, err := sqliteFilePath(path)
 	if err != nil { return nil, err }
-	if sqliteMemory(path) { db.SetMaxOpenConns(1) }
-	return db, nil
+	if file == "" { return nil, errors.New("SQLite file path required") }
+	file, err = filepath.Abs(file)
+	if err != nil { return nil, err }
+	values := url.Values{}
+	if mode != "ro" {
+		if _, query, ok := strings.Cut(path, "?"); ok {
+			values, err = url.ParseQuery(query)
+			if err != nil { return nil, err }
+		}
+		values.Set("_txlock", "immediate")
+		hasBusy, hasWAL := false, false
+		for _, pragma := range values["_pragma"] {
+			lower := strings.ToLower(strings.TrimSpace(pragma))
+			hasBusy = hasBusy || strings.HasPrefix(lower, "busy_timeout")
+			hasWAL = hasWAL || strings.HasPrefix(lower, "journal_mode")
+		}
+		if !hasBusy { values.Add("_pragma", "busy_timeout(5000)") }
+		if mode == "rwc" && !hasWAL { values.Add("_pragma", "journal_mode(WAL)") }
+	}
+	values.Set("mode", mode)
+	dsn := (&url.URL{Scheme: "file", Path: file, RawQuery: values.Encode()}).String()
+	return sql.Open("sqlite", dsn)
 }
 
 func ensureSQLiteDirectory(path string) error {
@@ -215,31 +248,42 @@ func ensureSQLiteDirectory(path string) error {
 	return os.MkdirAll(filepath.Dir(name), 0755)
 }
 
-// Open opens the configured storage engine. An unversioned SQLite database is
-// adopted automatically; subsequent schema upgrades require the offline CLI.
+// Open validates and opens an already initialized database without migrating it.
 func Open(ctx context.Context, opts Options) (*Storage, error) {
 	if opts.Driver == "" { opts.Driver = SQLite }
 	if opts.Driver == Postgres {
 		db, err := openPostgres(ctx, opts.DSN)
 		if err != nil { return nil, err }
 		current, err := postgresSchemaVersion(ctx, db)
-		if err != nil { _ = db.Close(); return nil, err }
-		if current != latestSchema { _ = db.Close(); return nil, fmt.Errorf("schema version %d, required %d; run db up or use a matching binary", current, latestSchema) }
-		return &Storage{db: &queryDB{DB: db, driver: Postgres}, location: redactPostgresTarget(opts.DSN)}, nil
+		if err != nil { _ = db.Close(); return nil, errors.New("PostgreSQL schema history invalid; use a matching binary") }
+		if current != latestSchema { _ = db.Close(); return nil, fmt.Errorf("PostgreSQL schema version %d, required %d; run warehouse-server db up before starting the server", current, latestSchema) }
+		target := &queryDB{DB: db, driver: Postgres}
+		if strings.TrimSpace(opts.Path) != "" {
+			source, snapshot, path, err := openSQLiteImportSource(ctx, opts.Path)
+			if err != nil { _ = db.Close(); return nil, err }
+			marker, exists, err := readSQLiteImportMarker(ctx, target)
+			_ = snapshot.Rollback()
+			_ = source.Close()
+			if err != nil { _ = db.Close(); return nil, importPostgresError("read import marker", "app_settings", err) }
+			if !exists { _ = db.Close(); return nil, errors.New("SQLite to PostgreSQL data migration is not complete; run warehouse-server db up before starting the server") }
+			if marker != path { _ = db.Close(); return nil, errors.New("PostgreSQL already imported a different SQLite source") }
+		}
+		return &Storage{db: target, location: redactPostgresTarget(opts.DSN)}, nil
 	}
 	if opts.Driver != SQLite { return nil, fmt.Errorf("unsupported database driver %q", opts.Driver) }
-	if err := ensureSQLiteDirectory(opts.Path); err != nil { return nil, err }
-	db, err := openSQLite(opts.Path, false); if err != nil { return nil, err }
-	fail := func(err error) (*Storage, error) { _ = db.Close(); return nil, err }
-	current, err := schemaVersion(ctx, db); if err != nil { return fail(err) }
-	if current == 0 {
-		provider, err := sqliteProvider(db); if err != nil { return fail(err) }
-		if _, err := provider.Up(ctx); err != nil { return fail(err) }
-		current, err = schemaVersion(ctx, db); if err != nil { return fail(err) }
+	path, err := sqliteFilePath(opts.Path)
+	if err != nil || strings.TrimSpace(path) == "" || sqliteMemory(opts.Path) {
+		return nil, fmt.Errorf("SQLite %q path: file path required; run warehouse-server db up before starting the server", opts.Path)
 	}
-	if current != latestSchema { return fail(fmt.Errorf("schema version %d, required %d; run db up or use a matching binary", current, latestSchema)) }
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("SQLite %q path: %w; run warehouse-server db up before starting the server", opts.Path, err)
+	}
+	db, err := openSQLite(opts.Path, "rw"); if err != nil { return nil, fmt.Errorf("SQLite %q open: %w", opts.Path, err) }
+	fail := func(err error) (*Storage, error) { _ = db.Close(); return nil, err }
+	if err := checkSQLiteIntegrity(ctx, db); err != nil { return fail(fmt.Errorf("SQLite %q integrity: %w", opts.Path, err)) }
+	current, err := schemaVersion(ctx, db); if err != nil { return fail(fmt.Errorf("SQLite %q schema: %w; use a matching binary", opts.Path, err)) }
+	if current != latestSchema { return fail(fmt.Errorf("SQLite %q schema version %d, required %d; run warehouse-server db up before starting the server", opts.Path, current, latestSchema)) }
 	loc := strings.TrimSpace(opts.Path)
-	if loc == "" { loc = "warehouse.db" }
 	return &Storage{db: &queryDB{DB: db, driver: SQLite}, location: loc}, nil
 }
 
@@ -266,8 +310,8 @@ func RunMigration(ctx context.Context, opts Options, action string, target int64
 	if action != "status" && action != "up" && action != "down" { return 0, latestSchema, fmt.Errorf("unknown migration action %q", action) }
 	if action != "down" && target != 0 { return 0, latestSchema, errors.New("target is only valid for down") }
 	if action == "down" && target < 1 { return 0, latestSchema, errors.New("cannot migrate below schema baseline 1") }
-	if opts.Driver == Postgres { return runPostgresMigration(ctx, opts.DSN, action, target) }
-	if sqliteMemory(opts.Path) { return 0, latestSchema, errors.New("in-memory SQLite is not supported by db commands") }
+	if opts.Driver == Postgres { return runPostgresMigration(ctx, opts, action, target) }
+	if strings.TrimSpace(opts.Path) == "" || sqliteMemory(opts.Path) { return 0, latestSchema, errors.New("SQLite file path required by db commands") }
 	path, err := sqliteFilePath(opts.Path); if err != nil { return 0, latestSchema, err }
 	_, statErr := os.Stat(path)
 	if errors.Is(statErr, os.ErrNotExist) {
@@ -275,7 +319,9 @@ func RunMigration(ctx context.Context, opts Options, action string, target int64
 		if action == "down" { return 0, latestSchema, errors.New("database does not exist") }
 	} else if statErr != nil { return 0, latestSchema, statErr }
 	if action == "up" { if err := ensureSQLiteDirectory(opts.Path); err != nil { return 0, latestSchema, err } }
-	db, err := openSQLite(opts.Path, action == "status"); if err != nil { return 0, latestSchema, err }; defer db.Close()
+	mode := "rw"; if action == "status" { mode = "ro" }; if action == "up" { mode = "rwc" }
+	db, err := openSQLite(opts.Path, mode); if err != nil { return 0, latestSchema, err }; defer db.Close()
+	if err := checkSQLiteIntegrity(ctx, db); err != nil { return 0, latestSchema, fmt.Errorf("SQLite %q integrity: %w", opts.Path, err) }
 	current, err := schemaVersion(ctx, db); if err != nil { return 0, latestSchema, err }
 	if action == "status" { return current, latestSchema, nil }
 	if action == "down" && target > current { return current, latestSchema, fmt.Errorf("target %d exceeds current version %d", target, current) }
@@ -287,20 +333,23 @@ func RunMigration(ctx context.Context, opts Options, action string, target int64
 	return current, latestSchema, err
 }
 
-func runPostgresMigration(ctx context.Context, dsn, action string, target int64) (int64, int64, error) {
-	db, err := openPostgres(ctx, dsn)
+func runPostgresMigration(ctx context.Context, opts Options, action string, target int64) (int64, int64, error) {
+	db, err := openPostgres(ctx, opts.DSN)
 	if err != nil { return 0, latestSchema, err }
 	defer db.Close()
 	current, err := postgresSchemaVersion(ctx, db)
-	if err != nil { return 0, latestSchema, err }
+	if err != nil { return 0, latestSchema, importPostgresError("schema history", "", err) }
 	if action == "status" { return current, latestSchema, nil }
 	if action == "down" && target > current { return current, latestSchema, fmt.Errorf("target %d exceeds current version %d", target, current) }
 	if action == "down" && target == current { return current, latestSchema, nil }
 	provider, err := postgresProvider(db)
-	if err != nil { return current, latestSchema, err }
+	if err != nil { return current, latestSchema, importPostgresError("prepare migration", "", err) }
 	if action == "up" { _, err = provider.Up(ctx) } else { _, err = provider.DownTo(ctx, target) }
-	if err != nil { return current, latestSchema, err }
+	if err != nil { return current, latestSchema, importPostgresError("schema migration", "", err) }
 	current, err = postgresSchemaVersion(ctx, db)
+	if err != nil { return current, latestSchema, importPostgresError("schema history", "", err) }
+	if action == "up" && current != latestSchema { return current, latestSchema, fmt.Errorf("PostgreSQL schema version %d, required %d", current, latestSchema) }
+	if action == "up" && strings.TrimSpace(opts.Path) != "" { err = importSQLite(ctx, &queryDB{DB: db, driver: Postgres}, opts.Path) }
 	return current, latestSchema, err
 }
 func (s *sqliteMigration) migrate() error {

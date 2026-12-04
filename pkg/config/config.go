@@ -16,6 +16,7 @@ import (
 	"github.com/awang-karisma/warehouse-parser/pkg/telemetry"
 	"github.com/awang-karisma/warehouse-parser/pkg/version"
 	"github.com/awang-karisma/warehouse-parser/pkg/worker"
+	"github.com/go-playground/validator/v10"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/joho/godotenv"
 	"github.com/spf13/viper"
@@ -25,8 +26,8 @@ import (
 type Config struct {
 	Port                           string        `mapstructure:"server_port" json:"port"`
 	DBPath                         string        `mapstructure:"db_path" json:"db_path"`
-	DBDriver                       string        `mapstructure:"db_driver" json:"db_driver"`
-	DatabaseURL                    string        `mapstructure:"database_url" json:"-"`
+	DBDriver                       string        `mapstructure:"db_driver" json:"db_driver" validate:"required,oneof=sqlite postgres"`
+	DatabaseURL                    string        `mapstructure:"database_url" json:"-" validate:"excluded_if=DBDriver sqlite,required_if=DBDriver postgres,omitempty,postgres_url"`
 	SyncInterval                   time.Duration `mapstructure:"sync_interval" json:"sync_interval"`
 	WorkHoursStart                 string        `mapstructure:"sync_work_hours_start" json:"work_hours_start"`
 	WorkHoursEnd                   string        `mapstructure:"sync_work_hours_end" json:"work_hours_end"`
@@ -114,7 +115,7 @@ func Load(envFiles ...string) (*Config, error) {
 	// Register sensible defaults
 	defaults := DefaultConfig()
 	v.SetDefault("server_port", defaults.Port)
-	v.SetDefault("db_path", defaults.DBPath)
+	v.SetDefault("db_path", "")
 	v.SetDefault("db_driver", defaults.DBDriver)
 	v.SetDefault("database_url", defaults.DatabaseURL)
 	v.SetDefault("sync_interval", defaults.SyncInterval)
@@ -191,17 +192,14 @@ func Load(envFiles ...string) (*Config, error) {
 	if err := v.Unmarshal(&cfg, decodeHook); err != nil {
 		return nil, err
 	}
+	cfg.DBPath = strings.TrimSpace(cfg.DBPath)
 	cfg.DBDriver = strings.TrimSpace(cfg.DBDriver)
 	cfg.DatabaseURL = strings.TrimSpace(cfg.DatabaseURL)
-	switch cfg.DBDriver {
-	case "sqlite":
-		if cfg.DatabaseURL != "" { return nil, fmt.Errorf("DATABASE_URL must be empty when DB_DRIVER=sqlite") }
-	case "postgres":
-		if cfg.DatabaseURL == "" { return nil, fmt.Errorf("DATABASE_URL is required when DB_DRIVER=postgres") }
-		u, err := url.Parse(cfg.DatabaseURL)
-		if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") { return nil, fmt.Errorf("invalid PostgreSQL database URL") }
-	default:
-		return nil, fmt.Errorf("invalid DB_DRIVER: must be sqlite or postgres")
+	if err := validateDatabaseConfig(&cfg); err != nil {
+		return nil, err
+	}
+	if cfg.DBDriver == "sqlite" && cfg.DBPath == "" {
+		cfg.DBPath = defaults.DBPath
 	}
 
 	if cfg.JWTSecret == "" {
@@ -254,6 +252,42 @@ func Load(envFiles ...string) (*Config, error) {
 	cfg.MapEsriAPIKey = strings.TrimSpace(cfg.MapEsriAPIKey)
 
 	return &cfg, nil
+}
+
+func validateDatabaseConfig(cfg *Config) error {
+	v := validator.New(validator.WithRequiredStructEnabled())
+	if err := v.RegisterValidation("postgres_url", func(fl validator.FieldLevel) bool {
+		u, err := url.Parse(fl.Field().String())
+		return err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql")
+	}); err != nil {
+		return fmt.Errorf("failed to register database validation")
+	}
+	err := v.StructPartial(cfg, "DBDriver", "DatabaseURL")
+	if err == nil {
+		return nil
+	}
+	errs, ok := err.(validator.ValidationErrors)
+	if !ok {
+		return fmt.Errorf("failed to validate database configuration")
+	}
+	for _, e := range errs {
+		if e.StructField() == "DBDriver" {
+			return fmt.Errorf("invalid DB_DRIVER: must be sqlite or postgres")
+		}
+	}
+	for _, e := range errs {
+		if e.StructField() == "DatabaseURL" {
+			switch e.Tag() {
+			case "excluded_if":
+				return fmt.Errorf("DATABASE_URL must be empty when DB_DRIVER=sqlite")
+			case "required_if":
+				return fmt.Errorf("DATABASE_URL is required when DB_DRIVER=postgres")
+			case "postgres_url":
+				return fmt.Errorf("invalid PostgreSQL database URL")
+			}
+		}
+	}
+	return fmt.Errorf("failed to validate database configuration")
 }
 
 // IsSuperadmin reports whether the given email is listed in SuperadminEmails.

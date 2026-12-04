@@ -59,6 +59,9 @@ func runDBCommand(ctx context.Context, opts storage.Options, args []string) erro
 		return err
 	}
 	fmt.Printf("%s schema: %d/%d\n", opts.Driver, current, latest)
+	if action == "up" && opts.Driver == storage.Postgres && strings.TrimSpace(opts.Path) != "" {
+		fmt.Println("SQLite to PostgreSQL data migration complete")
+	}
 	return nil
 }
 

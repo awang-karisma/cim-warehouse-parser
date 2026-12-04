@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/awang-karisma/warehouse-parser/internal/teststorage"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
 	"github.com/awang-karisma/warehouse-parser/pkg/storage"
 	"modernc.org/sqlite"
@@ -14,7 +15,7 @@ import (
 func newTestStorage(t *testing.T) *storage.Storage {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test_delivery.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}

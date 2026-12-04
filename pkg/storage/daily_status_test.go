@@ -18,7 +18,7 @@ func dailyTestOrder(status, id string) ([]model.NormalizedItem, []model.Order) {
 
 func TestDailyOrderStatusChanges(t *testing.T) {
 	ctx := context.Background()
-	s, err := New(":memory:")
+	s, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestDailyOrderStatusChanges(t *testing.T) {
 
 func TestDailyOrderStatusTrackingRejectsDuplicatesAndRollsBack(t *testing.T) {
 	ctx := context.Background()
-	s, err := New(":memory:")
+	s, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestDailyOrderStatusTrackingRejectsDuplicatesAndRollsBack(t *testing.T) {
 
 func TestDailyOrderNumberIdentityStableAfterFirstObservation(t *testing.T) {
 	ctx := context.Background()
-	s, err := New(":memory:")
+	s, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatal(err)
 	}

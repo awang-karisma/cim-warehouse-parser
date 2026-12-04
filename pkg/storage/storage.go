@@ -354,10 +354,6 @@ type SearchCustomerResult struct {
 	TotalOrders int    `json:"total_orders"`
 }
 
-// New opens a SQLite database, adopting an unversioned schema on first use.
-func New(dbPath string) (*Storage, error) {
-	return Open(context.Background(), Options{Driver: SQLite, Path: dbPath})
-}
 
 // DB returns the underlying sql.DB connection.
 func (s *Storage) DB() *sql.DB {

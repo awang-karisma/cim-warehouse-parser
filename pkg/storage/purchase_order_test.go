@@ -9,7 +9,7 @@ import (
 )
 
 func TestSyncAndGetPurchaseOrderItems(t *testing.T) {
-	store, err := New(":memory:")
+	store, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatalf("failed to create in-memory storage: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestSyncAndGetPurchaseOrderItems(t *testing.T) {
 }
 
 func TestPurchaseOrderStatsPendingAndFinished(t *testing.T) {
-	store, err := New(":memory:")
+	store, err := openSQLiteFixture(t, "")
 	if err != nil {
 		t.Fatalf("failed to create in-memory storage: %v", err)
 	}

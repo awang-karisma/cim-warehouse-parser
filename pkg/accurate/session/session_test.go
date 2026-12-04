@@ -5,20 +5,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awang-karisma/warehouse-parser/internal/teststorage"
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate"
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate/provider/official"
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate/provider/web"
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate/session"
-	"github.com/awang-karisma/warehouse-parser/pkg/storage"
 )
 
 func TestSessionManager_Persistence(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "session_mgr_test.db")
 
-	st, err := storage.New(dbPath)
+	st, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
-		t.Fatalf("storage.New() failed: %v", err)
+		t.Fatalf("teststorage.OpenSQLite() failed: %v", err)
 	}
 	defer st.Close()
 
@@ -105,9 +105,9 @@ func TestSessionManager_InvalidateTenantSession(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "session_mgr_invalidate_test.db")
 
-	st, err := storage.New(dbPath)
+	st, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
-		t.Fatalf("storage.New() failed: %v", err)
+		t.Fatalf("teststorage.OpenSQLite() failed: %v", err)
 	}
 	defer st.Close()
 
@@ -180,9 +180,9 @@ func TestSessionManager_OfficialPersistenceWithoutSessionID(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "session_mgr_official_test.db")
 
-	st, err := storage.New(dbPath)
+	st, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
-		t.Fatalf("storage.New() failed: %v", err)
+		t.Fatalf("teststorage.OpenSQLite() failed: %v", err)
 	}
 	defer st.Close()
 

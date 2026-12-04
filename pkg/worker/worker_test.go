@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awang-karisma/warehouse-parser/internal/teststorage"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
 	"github.com/awang-karisma/warehouse-parser/pkg/storage"
 	"github.com/awang-karisma/warehouse-parser/pkg/worker"
@@ -69,7 +70,7 @@ func TestIsWithinWorkHours(t *testing.T) {
 		},
 	}
 
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -157,7 +158,7 @@ func TestIsWithinWorkHours_Overnight(t *testing.T) {
 		WorkDays:       []time.Weekday{time.Monday},
 	}
 
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -188,7 +189,7 @@ func TestIsWithinWorkHours_Overnight(t *testing.T) {
 
 func TestRunOnce_SkipsOutsideHoursWithoutForce(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -243,7 +244,7 @@ func TestRunOnce_SkipsOutsideHoursWithoutForce(t *testing.T) {
 
 func TestRunOnce_FirstTimeSyncBypassesWorkHours(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestRunOnce_FirstTimeSyncBypassesWorkHours(t *testing.T) {
 
 func TestRunOnce_ForceOutsideHours(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -364,7 +365,7 @@ func TestRunOnce_ForceOutsideHours(t *testing.T) {
 
 func TestRunOnce_InsideHours(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -407,7 +408,7 @@ func TestRunOnce_InsideHours(t *testing.T) {
 
 func TestRunOnce_FetcherError(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -454,7 +455,7 @@ func TestRunOnce_FetcherError(t *testing.T) {
 }
 
 func TestWorker_StartGracefulShutdown(t *testing.T) {
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -501,7 +502,7 @@ func TestWorker_StartGracefulShutdown(t *testing.T) {
 
 func TestWorker_CSVFallback(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -548,7 +549,7 @@ func TestWorker_CSVFallback(t *testing.T) {
 
 func TestWorker_SubscribeAndBroadcast(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -612,7 +613,7 @@ collect:
 }
 func TestRunOnce_ConcurrentSafe(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
@@ -662,7 +663,7 @@ func TestRunOnce_ConcurrentSafe(t *testing.T) {
 
 func TestRunOnce_AppliesWorkdayPoliciesToBothRepresentations(t *testing.T) {
 	ctx := context.Background()
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}

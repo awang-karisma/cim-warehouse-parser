@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awang-karisma/warehouse-parser/internal/teststorage"
 	"github.com/awang-karisma/warehouse-parser/pkg/api"
 	"github.com/awang-karisma/warehouse-parser/pkg/auth"
 	"github.com/awang-karisma/warehouse-parser/pkg/config"
@@ -28,7 +29,7 @@ func setupTestServer(t *testing.T, customConfig ...*config.Config) (*api.Server,
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "test_api.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to create test storage: %v", err)
 	}
@@ -2452,7 +2453,7 @@ func TestAuthAndRBAC(t *testing.T) {
 }
 
 func TestWorkdayPoliciesEndpoints(t *testing.T) {
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to open storage: %v", err)
 	}
@@ -2621,7 +2622,7 @@ func TestWorkdayPoliciesRBAC(t *testing.T) {
 }
 
 func TestPageDesignsEndpoints(t *testing.T) {
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to open storage: %v", err)
 	}
@@ -3074,7 +3075,7 @@ func TestPageDesignsRBAC(t *testing.T) {
 	})
 }
 func TestLabelLayoutPresetEndpoints(t *testing.T) {
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
 		t.Fatalf("failed to open storage: %v", err)
 	}
@@ -3275,9 +3276,9 @@ func TestDashboardStatusChangesAPI(t *testing.T) {
 }
 
 func TestBarcodePresetSettingsAPI(t *testing.T) {
-	store, err := storage.New(":memory:")
+	store, err := teststorage.OpenSQLite(t, "")
 	if err != nil {
-		t.Fatalf("storage.New failed: %v", err)
+		t.Fatalf("teststorage.OpenSQLite failed: %v", err)
 	}
 	defer store.Close()
 	srv := api.New(api.Config{Store: store})

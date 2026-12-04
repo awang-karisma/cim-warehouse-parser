@@ -220,7 +220,7 @@ sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SERVER_PORT` / `PORT` | `8080` | HTTP daemon listening port. |
-| `DB_PATH` | `data/warehouse.db` | SQLite database file location. |
+| `DB_PATH` | `data/warehouse.db` for SQLite; empty for PostgreSQL | SQLite database path, or explicit source file for a PostgreSQL import. Blank it after cutover to remove the source requirement. |
 | `DB_DRIVER` | `sqlite` | Database engine: `sqlite` or `postgres`. |
 | `DATABASE_URL` | empty | PostgreSQL connection URL; required for `postgres`, must be empty for `sqlite`. Not exposed through the API. |
 | `SYNC_INTERVAL` | `15m` | Background polling interval (`15m`, `1h`, `30s`). |
@@ -259,9 +259,11 @@ sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
 
 ### Database engines and schema upgrades
 
-SQLite remains the default; `DB_PATH` applies only to SQLite. PostgreSQL is opt-in: set `DB_DRIVER=postgres` and `DATABASE_URL` to a `postgres://` or `postgresql://` URL with the required TLS options. Use a dedicated empty schema selected by the connection's `search_path`; initialize it with `warehouse-server db up` before starting the server. The application rejects nonempty unversioned PostgreSQL schemas and does not create a SQLite fallback when PostgreSQL is selected.
+SQLite remains the default. Before starting the daemon, initialize or upgrade its database with `warehouse-server db up` (or `go run ./cmd/warehouse-server db up` from the repository root). Startup validates the file and schema without creating or adopting it. PostgreSQL is opt-in: set `DB_DRIVER=postgres` and `DATABASE_URL` to a `postgres://` or `postgresql://` URL with the required TLS options. A blank `DB_PATH` selects PostgreSQL alone; a nonblank path identifies a SQLite import source. Use a dedicated empty schema selected by the connection's `search_path`. The application rejects nonempty unversioned PostgreSQL schemas and never falls back to SQLite.
 
-Changing engines selects a different database: it does **not** copy data, and switching back does not replay writes. Back up the source and target independently. Stop the server and other writers before running one operator migration at a time:
+For SQLite-to-PostgreSQL cutover, stop the daemon, all SQLite writers, and all target writers. Back up SQLite with its WAL using SQLite's backup mechanism or a stopped-database copy. First run `DB_DRIVER=sqlite DATABASE_URL= DB_PATH=<source> warehouse-server db up` with the matching binary to upgrade the source. Then configure PostgreSQL and the same explicit source path and run `warehouse-server db up` before starting the daemon. The target must be empty or contain only unmodified application seeds; the importer never merges or clears occupied data. Schema migrations commit before import, so a failed import can be retried. The transactional import marker makes successful reruns idempotent; while `DB_PATH` remains configured, startup requires the same intact source and marker. Once cutover is verified, blank `DB_PATH` and keep the backup independently. PostgreSQL is authoritative; switching back does not replay its writes, and the worker may refresh the copied order mirror on first sync.
+
+Stop all writers before running one operator schema command at a time:
 
 ```bash
 warehouse-server db status
@@ -298,7 +300,7 @@ docker compose up -d
 docker compose logs -f
 ```
 
-`warehouse-migrate` runs `warehouse-server db up` against the configured database (`sqlite` by default, or `DB_DRIVER=postgres` + `DATABASE_URL`) and exits before `warehouse-server` starts. For upgrades on existing production data, stop `warehouse-server` and back up the database before deploying.
+`warehouse-migrate` runs `warehouse-server db up` against the configured database and exits before `warehouse-server` starts. The container maps `/app/data` to the `/data` volume, so the default SQLite path remains persistent. For an existing deployment or cutover, set the final database environment (including `DB_PATH=/data/warehouse.db` when importing from the volume), then run `docker compose stop warehouse-server`, `docker compose run --rm warehouse-migrate`, and, only after both succeed, `docker compose up -d warehouse-server`. Other source paths must exist in both containers. Do not rely on an already-completed migration container being rerun. Stop other writers and back up the database before deployment.
 
 Access the application at `http://localhost:8080`.
 

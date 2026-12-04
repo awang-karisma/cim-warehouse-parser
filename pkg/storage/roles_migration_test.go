@@ -35,14 +35,18 @@ func TestUserRoleCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := func() *Storage {
-		s, err := New(path)
+		s, err := Open(ctx, Options{Driver: SQLite, Path: path})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = s.Close() })
 		return s
 	}
-	s := open()
+	s, err := openSQLiteFixture(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
 	for email, expected := range map[string]string{
 		"guest@example.com": "guest", "user@example.com": "user",
 		"old-admin@example.com": "user", "recovery@example.com": "user",
@@ -123,7 +127,7 @@ func TestUserRoleCutoverAddsMissingLocale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(path)
+	s, err := openSQLiteFixture(t, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +157,7 @@ func TestRoleIDUpgradePreservesAssignmentsAndGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(path)
+	s, err := openSQLiteFixture(t, path)
 	if err != nil {
 		t.Fatal(err)
 	}

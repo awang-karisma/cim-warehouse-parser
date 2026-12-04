@@ -48,11 +48,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -tags embed_frontend \
 FROM alpine:3.21
 RUN apk --no-cache add ca-certificates tzdata
 WORKDIR /app
+RUN ln -s /data /app/data
 
 COPY --from=backend-builder /app/warehouse-server /app/warehouse-server
 
-ENV PORT=8080 \
-    DB_PATH=/data/warehouse.db
+ENV PORT=8080
 
 VOLUME ["/data"]
 EXPOSE 8080

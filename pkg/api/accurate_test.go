@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/awang-karisma/warehouse-parser/internal/teststorage"
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate"
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate/adapter"
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate/provider/official"
@@ -19,7 +20,6 @@ import (
 	"github.com/awang-karisma/warehouse-parser/pkg/api"
 	"github.com/awang-karisma/warehouse-parser/pkg/config"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
-	"github.com/awang-karisma/warehouse-parser/pkg/storage"
 	"github.com/awang-karisma/warehouse-parser/pkg/worker"
 )
 
@@ -27,7 +27,7 @@ func setupTestServerWithAccurate(t *testing.T, appCfg *config.Config, prov accur
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "test_api_accurate.db")
-	store, err := storage.New(dbPath)
+	store, err := teststorage.OpenSQLite(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to create storage: %v", err)
 	}
