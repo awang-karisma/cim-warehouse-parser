@@ -7,9 +7,11 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"github.com/awang-karisma/warehouse-parser/pkg/normalizer"
 	"github.com/jackc/pgx/v5"
@@ -223,7 +225,7 @@ func Open(ctx context.Context, opts Options) (*Storage, error) {
 		current, err := postgresSchemaVersion(ctx, db)
 		if err != nil { _ = db.Close(); return nil, err }
 		if current != latestSchema { _ = db.Close(); return nil, fmt.Errorf("schema version %d, required %d; run db up or use a matching binary", current, latestSchema) }
-		return &Storage{db: &queryDB{DB: db, driver: Postgres}}, nil
+		return &Storage{db: &queryDB{DB: db, driver: Postgres}, location: redactPostgresTarget(opts.DSN)}, nil
 	}
 	if opts.Driver != SQLite { return nil, fmt.Errorf("unsupported database driver %q", opts.Driver) }
 	if err := ensureSQLiteDirectory(opts.Path); err != nil { return nil, err }
@@ -236,7 +238,25 @@ func Open(ctx context.Context, opts Options) (*Storage, error) {
 		current, err = schemaVersion(ctx, db); if err != nil { return fail(err) }
 	}
 	if current != latestSchema { return fail(fmt.Errorf("schema version %d, required %d; run db up or use a matching binary", current, latestSchema)) }
-	return &Storage{db: &queryDB{DB: db, driver: SQLite}}, nil
+	loc := strings.TrimSpace(opts.Path)
+	if loc == "" { loc = "warehouse.db" }
+	return &Storage{db: &queryDB{DB: db, driver: SQLite}, location: loc}, nil
+}
+
+func redactPostgresTarget(dsn string) string {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return "postgresql"
+	}
+	host := cfg.Host
+	if host == "" {
+		host = "localhost"
+	}
+	target := net.JoinHostPort(host, strconv.Itoa(int(cfg.Port)))
+	if cfg.Database != "" {
+		target += "/" + cfg.Database
+	}
+	return target
 }
 
 // RunMigration executes an offline schema command.

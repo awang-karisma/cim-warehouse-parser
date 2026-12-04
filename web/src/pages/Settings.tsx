@@ -222,6 +222,23 @@ export const Settings: Component = () => {
     const secs = seconds % 60;
     return `${hrs}h ${mins}m ${secs}s`;
   };
+  const dbStatLabel = (key: string): string => {
+    const labels: Record<string, string> = {
+      database: t('settings.dbStatLabels.database'),
+      schema: t('settings.dbStatLabels.schema'),
+      database_size: t('settings.dbStatLabels.database_size'),
+      active_connections: t('settings.dbStatLabels.active_connections'),
+      cache_hit_ratio: t('settings.dbStatLabels.cache_hit_ratio'),
+      pool_connections: t('settings.dbStatLabels.pool_connections'),
+      journal_mode: t('settings.dbStatLabels.journal_mode'),
+      page_size: t('settings.dbStatLabels.page_size'),
+      page_count: t('settings.dbStatLabels.page_count'),
+      freelist_count: t('settings.dbStatLabels.freelist_count'),
+      foreign_keys: t('settings.dbStatLabels.foreign_keys'),
+    };
+    return labels[key] ?? key.replace(/_/g, ' ');
+  };
+  const dbStatEntries = () => Object.entries(system()?.database?.stats ?? {}).sort(([a], [b]) => a.localeCompare(b));
 
   return (
     <div class="flex flex-1 flex-col gap-6">
@@ -327,14 +344,41 @@ export const Settings: Component = () => {
                 </Show>
               </div>
               <Separator />
-              <div class="flex justify-between items-center text-sm py-1">
+              <div class="flex justify-between items-center text-sm py-1 gap-2">
+                <span class="text-xs text-muted-foreground">{t('settings.dbEngine')}</span>
+                <Show when={!system.loading} fallback={<Skeleton class="h-5 w-28" />}>
+                  <div class="flex items-center gap-2">
+                    <span class="font-semibold text-xs">{system()?.database?.engine || system()?.db_driver || '-'}</span>
+                    <Show when={system()?.database}>
+                      {(db) => (
+                        <UiBadge variant={db().connected ? 'success' : 'error'} class="text-[10px]">
+                          {db().connected ? t('settings.dbConnected') : t('settings.dbDisconnected')}
+                        </UiBadge>
+                      )}
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+              <Separator />
+              <div class="flex justify-between items-center text-sm py-1 gap-2">
                 <span class="text-xs text-muted-foreground">{t('settings.dbPath')}</span>
                 <Show when={!system.loading} fallback={<Skeleton class="h-5 w-32" />}>
-                  <span class="font-mono text-xs font-semibold">
-                    {system()?.db_path || 'data/warehouse.db'}
+                  <span class="font-mono text-xs font-semibold truncate max-w-[260px]" title={system()?.database?.location || system()?.db_path || '-'}>
+                    {system()?.database?.location || system()?.db_path || '-'}
                   </span>
                 </Show>
               </div>
+              <Show when={system()?.database}>
+                {(db) => (
+                  <>
+                    <Separator />
+                    <div class="flex justify-between items-center text-sm py-1">
+                      <span class="text-xs text-muted-foreground">{t('settings.dbSchemaVersion')}</span>
+                      <span class="font-mono text-xs font-semibold">v{db().schema_version} / v{db().required_version}</span>
+                    </div>
+                  </>
+                )}
+              </Show>
               <Separator />
               <div class="flex justify-between items-center text-sm py-1">
                 <span class="text-xs text-muted-foreground">{t('settings.serverUptime')}</span>
@@ -662,14 +706,43 @@ export const Settings: Component = () => {
       {/* Database Diagnostics Table Card */}
       <Show when={auth.can('system:read')}>
       <Card>
-        <CardHeader class="flex flex-row items-center gap-2 space-y-0 pb-4">
-          <IconDatabase class="size-5 text-primary" />
-          <div>
-            <CardTitle class="text-base font-semibold">{t('settings.dbDiagnosticsTitle')}</CardTitle>
-            <CardDescription>{t('settings.dbDiagnosticsDesc')}</CardDescription>
+        <CardHeader class="flex flex-row items-center justify-between gap-2 space-y-0 pb-4">
+          <div class="flex items-center gap-2">
+            <IconDatabase class="size-5 text-primary" />
+            <div>
+              <CardTitle class="text-base font-semibold">{t('settings.dbDiagnosticsTitle')}</CardTitle>
+              <CardDescription>{t('settings.dbDiagnosticsDesc')}</CardDescription>
+            </div>
           </div>
+          <Show when={system()?.database}>
+            {(db) => (
+              <div class="flex items-center gap-2">
+                <UiBadge variant="outline" class="font-mono text-xs uppercase">{db().driver}</UiBadge>
+                <UiBadge variant={db().connected ? 'success' : 'error'} class="text-xs">
+                  {db().connected ? t('settings.dbConnected') : t('settings.dbDisconnected')}
+                </UiBadge>
+              </div>
+            )}
+          </Show>
         </CardHeader>
-        <CardContent>
+        <CardContent class="space-y-4">
+          <Show when={dbStatEntries().length > 0}>
+            <div class="space-y-2">
+              <div class="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                {t('settings.dbStatsTitle')}
+              </div>
+              <div class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                <For each={dbStatEntries()}>
+                  {([key, value]) => (
+                    <div class="rounded-lg border bg-muted/20 p-3 space-y-1">
+                      <div class="text-[11px] text-muted-foreground">{dbStatLabel(key)}</div>
+                      <div class="text-xs font-mono font-semibold text-foreground break-all">{value}</div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
           <DataTable>
               <TableHeader>
                 <TableRow>
@@ -689,9 +762,11 @@ export const Settings: Component = () => {
                       <TableRow>
                         <TableCell class="font-mono text-xs font-semibold">{tableName}</TableCell>
                         <TableCell class="text-right font-medium">{stat.row_count.toLocaleString()} {t('settings.rowsUnit')}</TableCell>
-                        <TableCell class="text-xs text-muted-foreground">SQLite 3 (WAL mode)</TableCell>
+                        <TableCell class="text-xs text-muted-foreground">
+                          {system()?.database?.engine || system()?.db_driver || '-'}
+                        </TableCell>
                         <TableCell class="text-right">
-							<Badge status={DELIVERY_RUN_STATUS.READY} />
+                          <Badge status={DELIVERY_RUN_STATUS.READY} />
                         </TableCell>
                       </TableRow>
                     )}

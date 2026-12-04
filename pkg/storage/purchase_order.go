@@ -24,53 +24,53 @@ func (s *Storage) SyncPurchaseOrders(ctx context.Context, items []model.Purchase
 	}
 
 	if len(items) > 0 {
-		stmt, err := tx.PrepareContext(ctx, `
-			INSERT INTO purchase_order_items (
+		const chunkSize = 180 // 13 cols * 180 = 2340 placeholders
+		for start := 0; start < len(items); start += chunkSize {
+			end := start + chunkSize
+			if end > len(items) {
+				end = len(items)
+			}
+			chunk := items[start:end]
+			args := make([]any, 0, len(chunk)*13)
+			for _, item := range chunk {
+				var tanggalStr string
+				if !item.Tanggal.IsZero() {
+					tanggalStr = item.Tanggal.UTC().Format("2006-01-02")
+				}
+				clients := item.Clients
+				if clients == nil {
+					clients = []string{}
+				}
+				clientsBytes, err := json.Marshal(clients)
+				if err != nil {
+					return fmt.Errorf("failed to marshal purchase order clients: %w", err)
+				}
+				isStockInt := 0
+				if item.IsStock {
+					isStockInt = 1
+				}
+				args = append(args,
+					item.RowIndex,
+					tanggalStr,
+					item.Pemasok,
+					item.KodeBarang,
+					item.NIE,
+					item.NamaBarang,
+					item.Jumlah,
+					item.Satuan,
+					item.StatusOrder,
+					item.Keterangan,
+					string(clientsBytes),
+					isStockInt,
+					item.Catatan,
+				)
+			}
+			query := `INSERT INTO purchase_order_items (
 				row_index, tanggal, pemasok, kode_barang, nie, nama_barang,
 				jumlah, satuan, status_order, keterangan, clients_json, is_stock, catatan
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`)
-		if err != nil {
-			return fmt.Errorf("failed to prepare purchase order insert: %w", err)
-		}
-		defer stmt.Close()
-
-		for _, item := range items {
-			var tanggalStr string
-			if !item.Tanggal.IsZero() {
-				tanggalStr = item.Tanggal.UTC().Format("2006-01-02")
-			}
-
-			clients := item.Clients
-			if clients == nil {
-				clients = []string{}
-			}
-			clientsBytes, err := json.Marshal(clients)
-			if err != nil {
-				return fmt.Errorf("failed to marshal purchase order clients: %w", err)
-			}
-
-			isStockInt := 0
-			if item.IsStock {
-				isStockInt = 1
-			}
-
-			if _, err := stmt.ExecContext(ctx,
-				item.RowIndex,
-				tanggalStr,
-				item.Pemasok,
-				item.KodeBarang,
-				item.NIE,
-				item.NamaBarang,
-				item.Jumlah,
-				item.Satuan,
-				item.StatusOrder,
-				item.Keterangan,
-				string(clientsBytes),
-				isStockInt,
-				item.Catatan,
-			); err != nil {
-				return fmt.Errorf("failed to insert purchase order item (row %d): %w", item.RowIndex, err)
+			) VALUES ` + multiRowPlaceholders(len(chunk), 13)
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return fmt.Errorf("failed to insert purchase order batch: %w", err)
 			}
 		}
 	}

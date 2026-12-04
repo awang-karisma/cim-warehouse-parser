@@ -688,15 +688,26 @@ func TestNewEndpoints(t *testing.T) {
 			t.Fatalf("expected 200, got %d", resp.StatusCode)
 		}
 		var data struct {
-			Version string `json:"version"`
-			Port    string `json:"port"`
-			Tables  map[string]struct {
+			Version  string `json:"version"`
+			Port     string `json:"port"`
+			DBDriver string `json:"db_driver"`
+			Database struct {
+				Driver        string            `json:"driver"`
+				Engine        string            `json:"engine"`
+				Connected     bool              `json:"connected"`
+				SchemaVersion int64             `json:"schema_version"`
+				Stats         map[string]string `json:"stats"`
+			} `json:"database"`
+			Tables map[string]struct {
 				RowCount int `json:"row_count"`
 			} `json:"tables"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&data)
 		if data.Version != "v1.0.0" {
 			t.Errorf("expected version v1.0.0, got %s", data.Version)
+		}
+		if data.DBDriver != "sqlite" || data.Database.Driver != "sqlite" || !data.Database.Connected || data.Database.SchemaVersion != 2 || data.Database.Stats["journal_mode"] == "" {
+			t.Errorf("unexpected database status: %+v", data.Database)
 		}
 		if data.Tables["orders"].RowCount != 2 {
 			t.Errorf("expected 2 orders in tables, got %d", data.Tables["orders"].RowCount)

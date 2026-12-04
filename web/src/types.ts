@@ -226,12 +226,24 @@ export interface MapTileConfigResponse {
   satellite_api_key_configured: boolean;
 }
 
+export interface DatabaseStatus {
+  driver: string;
+  engine: string;
+  connected: boolean;
+  schema_version: number;
+  required_version: number;
+  location?: string;
+  stats?: Record<string, string>;
+}
+
 export interface SystemResponse {
   version: string;
   go_version: string;
   uptime_seconds: number;
   port: string;
+  db_driver?: string;
   db_path: string;
+  database?: DatabaseStatus;
   tables: Record<string, { row_count: number }>;
 }
 

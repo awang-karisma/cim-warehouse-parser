@@ -11,11 +11,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
 	"github.com/awang-karisma/warehouse-parser/pkg/normalizer"
@@ -23,7 +23,8 @@ import (
 
 // Storage wraps a database handle.
 type Storage struct {
-	db *queryDB
+	db       *queryDB
+	location string
 }
 
 // ErrNotFound is returned when an entity is not found in storage.
@@ -276,6 +277,33 @@ type TableStat struct {
 	RowCount int `json:"row_count"`
 }
 
+// DatabaseStatus reports the active storage engine status, schema version, redacted target, and engine-specific metrics.
+type DatabaseStatus struct {
+	Driver          string            `json:"driver"`
+	Engine          string            `json:"engine"`
+	Connected       bool              `json:"connected"`
+	SchemaVersion   int64             `json:"schema_version"`
+	RequiredVersion int64             `json:"required_version"`
+	Location        string            `json:"location,omitempty"`
+	Stats           map[string]string `json:"stats,omitempty"`
+}
+
+func multiRowPlaceholders(rows, cols int) string {
+	if rows <= 0 || cols <= 0 {
+		return ""
+	}
+	single := "(" + strings.Repeat("?, ", cols-1) + "?)"
+	var b strings.Builder
+	b.Grow(rows * (len(single) + 2))
+	for i := 0; i < rows; i++ {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(single)
+	}
+	return b.String()
+}
+
 // SearchResult groups search results across orders, items, and customers.
 type SearchResult struct {
 	Query     string          `json:"query"`
@@ -518,63 +546,66 @@ func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem
 		orderByID[ord.ID] = ord
 	}
 
-	// Insert orders
-	orderStmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO orders (id, order_number, ecatalog_number, tanggal, customer, area, total_items, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return fmt.Errorf("failed to prepare order insert statement: %w", err)
-	}
-	defer orderStmt.Close()
-
-	for _, ord := range orders {
-		total := orderItemCounts[ord.ID]
-		if total == 0 && len(ord.Items) > 0 {
-			total = len(ord.Items)
-		}
-		cleanArea := normalizer.NormalizeArea(ord.Area)
-		if cleanArea == "" && ord.Customer != "" {
-			custKey := strings.ToLower(strings.TrimSpace(ord.Customer))
-			if knownArea, ok := customerAreaMap[custKey]; ok && knownArea != "" {
-				cleanArea = knownArea
+	// Insert orders in batches
+	if len(orders) > 0 {
+		const orderChunk = 250 // 8 cols * 250 = 2000 placeholders
+		for start := 0; start < len(orders); start += orderChunk {
+			end := start + orderChunk
+			if end > len(orders) {
+				end = len(orders)
+			}
+			chunk := orders[start:end]
+			args := make([]any, 0, len(chunk)*8)
+			for _, ord := range chunk {
+				total := orderItemCounts[ord.ID]
+				if total == 0 && len(ord.Items) > 0 {
+					total = len(ord.Items)
+				}
+				cleanArea := normalizer.NormalizeArea(ord.Area)
+				if cleanArea == "" && ord.Customer != "" {
+					custKey := strings.ToLower(strings.TrimSpace(ord.Customer))
+					if knownArea, ok := customerAreaMap[custKey]; ok && knownArea != "" {
+						cleanArea = knownArea
+					}
+				}
+				tanggalStr := ""
+				if !ord.Tanggal.IsZero() {
+					tanggalStr = ord.Tanggal.UTC().Format("2006-01-02")
+				}
+				args = append(args, ord.ID, ord.OrderNumber, ord.EcatalogNumber, tanggalStr, ord.Customer, cleanArea, total, now)
+			}
+			query := `INSERT INTO orders (id, order_number, ecatalog_number, tanggal, customer, area, total_items, updated_at) VALUES ` +
+				multiRowPlaceholders(len(chunk), 8)
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return fmt.Errorf("failed to insert orders batch: %w", err)
 			}
 		}
-		tanggalStr := ""
-		if !ord.Tanggal.IsZero() {
-			tanggalStr = ord.Tanggal.UTC().Format("2006-01-02")
-		}
-		if _, err := orderStmt.ExecContext(ctx, ord.ID, ord.OrderNumber, ord.EcatalogNumber, tanggalStr, ord.Customer, cleanArea, total, now); err != nil {
-			return fmt.Errorf("failed to insert order %s: %w", ord.ID, err)
-		}
 	}
 
-	// Insert items
-	itemStmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO items (
-			row_index, order_id, order_number, ecatalog_number, tanggal, customer, area,
-			nama_barang, jumlah, satuan, tanggal_pengiriman,
-			lead_time_pengiriman, jumlah_terkirim, belum_terkirim,
-			status_order, status_barang, keterangan, catatan
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
-	`)
-	if err != nil {
-		return fmt.Errorf("failed to prepare item insert statement: %w", err)
+	type itemInsertRow struct {
+		rowIndex           int
+		orderID            string
+		orderNumber        string
+		ecatalogNumber     string
+		tanggal            string
+		customer           string
+		area               string
+		namaBarang         string
+		jumlah             string
+		satuan             string
+		tanggalPengiriman  string
+		leadTimePengiriman string
+		jumlahTerkirim     string
+		belumTerkirim      string
+		statusOrder        string
+		statusBarang       string
+		keterangan         string
+		catatan            string
+		delEntries         []normalizer.DeliveryEntry
 	}
-	defer itemStmt.Close()
-
-	deliveryStmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO deliveries (item_id, delivery_date, shipped_quantity, shipment_index, delivery_sort_date)
-		VALUES (?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return fmt.Errorf("failed to prepare delivery statement: %w", err)
-	}
-	defer deliveryStmt.Close()
-
-	totalItemsCount := 0
+	var pendingItems []itemInsertRow
 	if len(items) > 0 {
-		totalItemsCount = len(items)
+		pendingItems = make([]itemInsertRow, 0, len(items))
 		for _, it := range items {
 			ordID := resolveOrderID(it)
 			orderNum := it.OrderNumber
@@ -603,28 +634,31 @@ func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem
 			if !it.Tanggal.IsZero() {
 				tanggalStr = it.Tanggal.UTC().Format("2006-01-02")
 			}
-			var itemID int64
-			err := itemStmt.QueryRowContext(ctx,
-				it.RowIndex, ordID, orderNum, ecatNum, tanggalStr, it.Customer, cleanArea,
-				it.NamaBarang, it.Jumlah, it.Satuan, it.TanggalPengiriman,
-				it.LeadTimePengiriman, it.JumlahTerkirim, it.BelumTerkirim,
-				normalizer.NormalizeStatusOrder(it.StatusOrder), it.StatusBarang, it.Keterangan, it.Catatan,
-			).Scan(&itemID)
-			if err != nil {
-				return fmt.Errorf("failed to insert item (row %d): %w", it.RowIndex, err)
-			}
-			delEntries := normalizer.ParseDeliveryEntries(it.TanggalPengiriman)
-			for dIdx, dEntry := range delEntries {
-				if _, err := deliveryStmt.ExecContext(ctx, itemID, dEntry.Date, dEntry.Quantity, dIdx, deliverySortKey(dEntry.Date)); err != nil {
-					return fmt.Errorf("failed to insert delivery (item %d, entry %d): %w", itemID, dIdx, err)
-				}
-			}
+			pendingItems = append(pendingItems, itemInsertRow{
+				rowIndex:           it.RowIndex,
+				orderID:            ordID,
+				orderNumber:        orderNum,
+				ecatalogNumber:     ecatNum,
+				tanggal:            tanggalStr,
+				customer:           it.Customer,
+				area:               cleanArea,
+				namaBarang:         it.NamaBarang,
+				jumlah:             it.Jumlah,
+				satuan:             it.Satuan,
+				tanggalPengiriman:  it.TanggalPengiriman,
+				leadTimePengiriman: it.LeadTimePengiriman,
+				jumlahTerkirim:     it.JumlahTerkirim,
+				belumTerkirim:      it.BelumTerkirim,
+				statusOrder:        normalizer.NormalizeStatusOrder(it.StatusOrder),
+				statusBarang:       it.StatusBarang,
+				keterangan:         it.Keterangan,
+				catatan:            it.Catatan,
+				delEntries:         normalizer.ParseDeliveryEntries(it.TanggalPengiriman),
+			})
 		}
 	} else {
-		// Populate from orders if items slice is empty
 		for _, ord := range orders {
 			for _, oi := range ord.Items {
-				totalItemsCount++
 				orderNum := oi.OrderNumber
 				if orderNum == "" {
 					orderNum = ord.OrderNumber
@@ -647,22 +681,118 @@ func (s *Storage) syncMirrorAt(ctx context.Context, items []model.NormalizedItem
 				if !ord.Tanggal.IsZero() {
 					tanggalStr = ord.Tanggal.UTC().Format("2006-01-02")
 				}
+				pendingItems = append(pendingItems, itemInsertRow{
+					rowIndex:           oi.RowIndex,
+					orderID:            ord.ID,
+					orderNumber:        orderNum,
+					ecatalogNumber:     ecatNum,
+					tanggal:            tanggalStr,
+					customer:           ord.Customer,
+					area:               cleanArea,
+					namaBarang:         oi.NamaBarang,
+					jumlah:             oi.Jumlah,
+					satuan:             oi.Satuan,
+					tanggalPengiriman:  oi.TanggalPengiriman,
+					leadTimePengiriman: oi.LeadTimePengiriman,
+					jumlahTerkirim:     oi.JumlahTerkirim,
+					belumTerkirim:      oi.BelumTerkirim,
+					statusOrder:        normalizer.NormalizeStatusOrder(oi.StatusOrder),
+					statusBarang:       oi.StatusBarang,
+					keterangan:         oi.Keterangan,
+					catatan:            oi.Catatan,
+					delEntries:         normalizer.ParseDeliveryEntries(oi.TanggalPengiriman),
+				})
+			}
+		}
+	}
+
+	totalItemsCount := len(pendingItems)
+	type deliveryInsertRow struct {
+		itemID   int64
+		date     string
+		quantity string
+		idx      int
+		sortDate string
+	}
+	var pendingDeliveries []deliveryInsertRow
+	if len(pendingItems) > 0 {
+		const itemChunk = 120 // 18 cols * 120 = 2160 placeholders
+		for start := 0; start < len(pendingItems); start += itemChunk {
+			end := start + itemChunk
+			if end > len(pendingItems) {
+				end = len(pendingItems)
+			}
+			chunk := pendingItems[start:end]
+			args := make([]any, 0, len(chunk)*18)
+			for _, row := range chunk {
+				args = append(args,
+					row.rowIndex, row.orderID, row.orderNumber, row.ecatalogNumber, row.tanggal, row.customer, row.area,
+					row.namaBarang, row.jumlah, row.satuan, row.tanggalPengiriman,
+					row.leadTimePengiriman, row.jumlahTerkirim, row.belumTerkirim,
+					row.statusOrder, row.statusBarang, row.keterangan, row.catatan,
+				)
+			}
+			query := `INSERT INTO items (
+				row_index, order_id, order_number, ecatalog_number, tanggal, customer, area,
+				nama_barang, jumlah, satuan, tanggal_pengiriman,
+				lead_time_pengiriman, jumlah_terkirim, belum_terkirim,
+				status_order, status_barang, keterangan, catatan
+			) VALUES ` + multiRowPlaceholders(len(chunk), 18) + ` RETURNING id`
+			rows, err := tx.QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf("failed to insert items batch: %w", err)
+			}
+			idx := 0
+			for rows.Next() {
 				var itemID int64
-				err := itemStmt.QueryRowContext(ctx,
-					oi.RowIndex, ord.ID, orderNum, ecatNum, tanggalStr, ord.Customer, cleanArea,
-					oi.NamaBarang, oi.Jumlah, oi.Satuan, oi.TanggalPengiriman,
-					oi.LeadTimePengiriman, oi.JumlahTerkirim, oi.BelumTerkirim,
-					normalizer.NormalizeStatusOrder(oi.StatusOrder), oi.StatusBarang, oi.Keterangan, oi.Catatan,
-				).Scan(&itemID)
-				if err != nil {
-					return fmt.Errorf("failed to insert order item (order %s, row %d): %w", ord.ID, oi.RowIndex, err)
+				if err := rows.Scan(&itemID); err != nil {
+					rows.Close()
+					return fmt.Errorf("failed to scan inserted item id: %w", err)
 				}
-				delEntries := normalizer.ParseDeliveryEntries(oi.TanggalPengiriman)
-				for dIdx, dEntry := range delEntries {
-					if _, err := deliveryStmt.ExecContext(ctx, itemID, dEntry.Date, dEntry.Quantity, dIdx, deliverySortKey(dEntry.Date)); err != nil {
-						return fmt.Errorf("failed to insert delivery (item %d, entry %d): %w", itemID, dIdx, err)
-					}
+				if idx >= len(chunk) {
+					rows.Close()
+					return fmt.Errorf("unexpected extra item id returned")
 				}
+				for dIdx, dEntry := range chunk[idx].delEntries {
+					pendingDeliveries = append(pendingDeliveries, deliveryInsertRow{
+						itemID:   itemID,
+						date:     dEntry.Date,
+						quantity: dEntry.Quantity,
+						idx:      dIdx,
+						sortDate: deliverySortKey(dEntry.Date),
+					})
+				}
+				idx++
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return fmt.Errorf("error reading inserted item ids: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return fmt.Errorf("error closing item id cursor: %w", err)
+			}
+			if idx != len(chunk) {
+				return fmt.Errorf("expected %d inserted item ids, got %d", len(chunk), idx)
+			}
+		}
+	}
+
+	if len(pendingDeliveries) > 0 {
+		const delChunk = 400 // 5 cols * 400 = 2000 placeholders
+		for start := 0; start < len(pendingDeliveries); start += delChunk {
+			end := start + delChunk
+			if end > len(pendingDeliveries) {
+				end = len(pendingDeliveries)
+			}
+			chunk := pendingDeliveries[start:end]
+			args := make([]any, 0, len(chunk)*5)
+			for _, d := range chunk {
+				args = append(args, d.itemID, d.date, d.quantity, d.idx, d.sortDate)
+			}
+			query := `INSERT INTO deliveries (item_id, delivery_date, shipped_quantity, shipment_index, delivery_sort_date) VALUES ` +
+				multiRowPlaceholders(len(chunk), 5)
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return fmt.Errorf("failed to insert deliveries batch: %w", err)
 			}
 		}
 	}
@@ -905,9 +1035,21 @@ func recordDailyOrderStatuses(ctx context.Context, tx *queryTx, syncID int64, da
 	if _, err := tx.ExecContext(ctx, `INSERT INTO daily_order_status_days(day, sync_history_id) VALUES(?, ?) ON CONFLICT(day) DO UPDATE SET sync_history_id=excluded.sync_history_id`, day, syncID); err != nil {
 		return err
 	}
-	if exists == 0 {
-		for _, state := range oldStates {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO daily_order_statuses(day, order_key, baseline_status, latest_status, present) VALUES(?, ?, ?, ?, 0)`, day, oldKeys[state.ID], state.Status, state.Status); err != nil {
+	if exists == 0 && len(oldStates) > 0 {
+		const statusChunk = 500 // 4 cols * 500 = 2000 placeholders
+		for start := 0; start < len(oldStates); start += statusChunk {
+			end := start + statusChunk
+			if end > len(oldStates) {
+				end = len(oldStates)
+			}
+			chunk := oldStates[start:end]
+			args := make([]any, 0, len(chunk)*4)
+			for _, state := range chunk {
+				args = append(args, day, oldKeys[state.ID], state.Status, state.Status)
+			}
+			query := `INSERT INTO daily_order_statuses(day, order_key, baseline_status, latest_status, present) VALUES ` +
+				strings.TrimSuffix(strings.Repeat("(?, ?, ?, ?, 0), ", len(chunk)), ", ")
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 				return err
 			}
 		}
@@ -915,9 +1057,24 @@ func recordDailyOrderStatuses(ctx context.Context, tx *queryTx, syncID int64, da
 	if _, err := tx.ExecContext(ctx, `UPDATE daily_order_statuses SET present=0 WHERE day=?`, day); err != nil {
 		return err
 	}
-	for _, state := range newStates {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO daily_order_statuses(day, order_key, baseline_status, latest_status, present) VALUES(?, ?, NULL, ?, 1) ON CONFLICT(day, order_key) DO UPDATE SET baseline_status=COALESCE(daily_order_statuses.baseline_status, excluded.baseline_status), latest_status=excluded.latest_status, present=1`, day, newKeys[state.ID], state.Status); err != nil {
-			return err
+	if len(newStates) > 0 {
+		const statusChunk = 500 // 3 cols * 500 = 1500 placeholders
+		for start := 0; start < len(newStates); start += statusChunk {
+			end := start + statusChunk
+			if end > len(newStates) {
+				end = len(newStates)
+			}
+			chunk := newStates[start:end]
+			args := make([]any, 0, len(chunk)*3)
+			for _, state := range chunk {
+				args = append(args, day, newKeys[state.ID], state.Status)
+			}
+			query := `INSERT INTO daily_order_statuses(day, order_key, baseline_status, latest_status, present) VALUES ` +
+				strings.TrimSuffix(strings.Repeat("(?, ?, NULL, ?, 1), ", len(chunk)), ", ") +
+				` ON CONFLICT(day, order_key) DO UPDATE SET baseline_status=COALESCE(daily_order_statuses.baseline_status, excluded.baseline_status), latest_status=excluded.latest_status, present=1`
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -3306,6 +3463,111 @@ func (s *Storage) GetTableStats(ctx context.Context) (map[string]TableStat, erro
 	return stats, nil
 }
 
+// GetDatabaseStatus returns live metadata, schema status, and engine-specific metrics for the active database.
+func (s *Storage) GetDatabaseStatus(ctx context.Context) (*DatabaseStatus, error) {
+	driver := string(s.db.driver)
+	if driver == "" {
+		driver = string(SQLite)
+	}
+	status := &DatabaseStatus{
+		Driver:          driver,
+		RequiredVersion: latestSchema,
+		Location:        s.location,
+		Stats:           make(map[string]string),
+	}
+	if err := s.db.DB.PingContext(ctx); err == nil {
+		status.Connected = true
+	}
+	dbStats := s.db.DB.Stats()
+	status.Stats["pool_connections"] = fmt.Sprintf("%d (in-use: %d, idle: %d)", dbStats.OpenConnections, dbStats.InUse, dbStats.Idle)
+
+	if s.db.driver == Postgres {
+		status.Engine = "PostgreSQL"
+		if ver, err := postgresSchemaVersion(ctx, s.db.DB); err == nil {
+			status.SchemaVersion = ver
+		}
+		var serverVer, dbName, schemaName, dbSize string
+		var activeConns int
+		var hitRatio sql.NullString
+		if err := s.db.QueryRowContext(ctx, `SELECT current_setting('server_version'), current_database(), current_schema(), pg_size_pretty(pg_database_size(current_database()))`).Scan(&serverVer, &dbName, &schemaName, &dbSize); err == nil {
+			if serverVer != "" {
+				status.Engine = "PostgreSQL " + serverVer
+			}
+			status.Stats["database"] = dbName
+			status.Stats["schema"] = schemaName
+			status.Stats["database_size"] = dbSize
+			if schemaName != "" && status.Location != "" {
+				status.Location = status.Location + " (" + schemaName + ")"
+			}
+		}
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()`).Scan(&activeConns); err == nil {
+			status.Stats["active_connections"] = strconv.Itoa(activeConns)
+		}
+		if err := s.db.QueryRowContext(ctx, `SELECT TO_CHAR(ROUND(100.0 * COALESCE(SUM(blks_hit), 0) / NULLIF(SUM(blks_hit) + SUM(blks_read), 0), 2), 'FM990.00') FROM pg_stat_database WHERE datname = current_database()`).Scan(&hitRatio); err == nil && hitRatio.Valid && hitRatio.String != "" {
+			status.Stats["cache_hit_ratio"] = hitRatio.String + "%"
+		}
+		return status, nil
+	}
+
+	// SQLite stats
+	status.Engine = "SQLite 3"
+	if ver, err := schemaVersion(ctx, s.db.DB); err == nil {
+		status.SchemaVersion = ver
+	}
+	var sqliteVer, journalMode string
+	var pageSize, pageCount, freelistCount, foreignKeys int64
+	if err := s.db.QueryRowContext(ctx, `SELECT sqlite_version()`).Scan(&sqliteVer); err == nil && sqliteVer != "" {
+		status.Engine = "SQLite " + sqliteVer
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err == nil && journalMode != "" {
+		status.Engine = status.Engine + " (" + strings.ToUpper(journalMode) + ")"
+		status.Stats["journal_mode"] = journalMode
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err == nil {
+		status.Stats["page_size"] = formatBytes(pageSize)
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pageCount); err == nil {
+		status.Stats["page_count"] = strconv.FormatInt(pageCount, 10)
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&freelistCount); err == nil {
+		status.Stats["freelist_count"] = strconv.FormatInt(freelistCount, 10)
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err == nil {
+		if foreignKeys == 1 {
+			status.Stats["foreign_keys"] = "enabled"
+		} else {
+			status.Stats["foreign_keys"] = "disabled"
+		}
+	}
+	if s.location != "" && !sqliteMemory(s.location) {
+		if info, err := os.Stat(s.location); err == nil {
+			totalBytes := info.Size()
+			if walInfo, walErr := os.Stat(s.location + "-wal"); walErr == nil {
+				totalBytes += walInfo.Size()
+			}
+			status.Stats["database_size"] = formatBytes(totalBytes)
+		} else if pageSize > 0 && pageCount > 0 {
+			status.Stats["database_size"] = formatBytes(pageSize * pageCount)
+		}
+	} else if pageSize > 0 && pageCount > 0 {
+		status.Stats["database_size"] = formatBytes(pageSize * pageCount)
+	}
+	return status, nil
+}
+
+func formatBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	const unit = 1024
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit; v /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
 // HasSynced returns true if the database has at least one successful sync history record.
 func (s *Storage) HasSynced(ctx context.Context) (bool, error) {
 	var count int
@@ -3512,7 +3774,7 @@ func (s *Storage) SetWorkdayPolicy(ctx context.Context, effectiveFrom string, wo
 
 	// Recompute lead_time_pengiriman for every stored item
 	itemRows, err := tx.QueryContext(ctx, `
-		SELECT id, tanggal, tanggal_pengiriman, jumlah, jumlah_terkirim, status_order
+		SELECT id, tanggal, tanggal_pengiriman, jumlah, jumlah_terkirim, status_order, lead_time_pengiriman
 		FROM items
 	`)
 	if err != nil {
@@ -3528,8 +3790,8 @@ func (s *Storage) SetWorkdayPolicy(ctx context.Context, effectiveFrom string, wo
 
 	for itemRows.Next() {
 		var id int64
-		var tanggalStr, delivText, qtyText, sentText, statusText sql.NullString
-		if err := itemRows.Scan(&id, &tanggalStr, &delivText, &qtyText, &sentText, &statusText); err != nil {
+		var tanggalStr, delivText, qtyText, sentText, statusText, currentLead sql.NullString
+		if err := itemRows.Scan(&id, &tanggalStr, &delivText, &qtyText, &sentText, &statusText, &currentLead); err != nil {
 			return fmt.Errorf("failed to scan item: %w", err)
 		}
 		var orderDate time.Time
@@ -3544,7 +3806,9 @@ func (s *Storage) SetWorkdayPolicy(ctx context.Context, effectiveFrom string, wo
 			statusText.String,
 			allPolicies,
 		)
-		updates = append(updates, itemToUpdate{id: id, newLeadTime: newLead})
+		if newLead != currentLead.String {
+			updates = append(updates, itemToUpdate{id: id, newLeadTime: newLead})
+		}
 	}
 	if err := itemRows.Err(); err != nil {
 		return fmt.Errorf("error scanning items: %w", err)
@@ -3552,15 +3816,31 @@ func (s *Storage) SetWorkdayPolicy(ctx context.Context, effectiveFrom string, wo
 	itemRows.Close()
 
 	if len(updates) > 0 {
-		stmt, err := tx.PrepareContext(ctx, `UPDATE items SET lead_time_pengiriman = ? WHERE id = ?`)
-		if err != nil {
-			return fmt.Errorf("failed to prepare item update: %w", err)
-		}
-		defer stmt.Close()
-
-		for _, u := range updates {
-			if _, err := stmt.ExecContext(ctx, u.newLeadTime, u.id); err != nil {
-				return fmt.Errorf("failed to update item %d lead time: %w", u.id, err)
+		const updateChunk = 400 // 3 params/row * 400 = 1200 placeholders
+		for start := 0; start < len(updates); start += updateChunk {
+			end := start + updateChunk
+			if end > len(updates) {
+				end = len(updates)
+			}
+			chunk := updates[start:end]
+			args := make([]any, 0, len(chunk)*3)
+			var b strings.Builder
+			b.WriteString(`UPDATE items SET lead_time_pengiriman = CASE id`)
+			for _, u := range chunk {
+				b.WriteString(` WHEN ? THEN ?`)
+				args = append(args, u.id, u.newLeadTime)
+			}
+			b.WriteString(` END WHERE id IN (`)
+			for i, u := range chunk {
+				if i > 0 {
+					b.WriteString(`, `)
+				}
+				b.WriteString(`?`)
+				args = append(args, u.id)
+			}
+			b.WriteString(`)`)
+			if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
+				return fmt.Errorf("failed to batch update item lead times: %w", err)
 			}
 		}
 	}
@@ -4999,22 +5279,25 @@ func (s *Storage) CreateDataloggerSession(ctx context.Context, session *model.Da
 	}
 
 	if len(records) > 0 {
-		stmt, err := tx.PrepareContext(ctx, `
-			INSERT INTO datalogger_records (session_id, timestamp, temperature, humidity, flags)
-			VALUES (?, ?, ?, ?, ?)
-		`)
-		if err != nil {
-			return 0, fmt.Errorf("failed to prepare datalogger record insert: %w", err)
-		}
-		defer stmt.Close()
-
-		for _, rec := range records {
-			var hum any
-			if rec.Humidity != nil {
-				hum = *rec.Humidity
+		const recChunk = 400 // 5 cols * 400 = 2000 placeholders
+		for start := 0; start < len(records); start += recChunk {
+			end := start + recChunk
+			if end > len(records) {
+				end = len(records)
 			}
-			if _, err := stmt.ExecContext(ctx, sessionID, strings.TrimSpace(rec.Timestamp), rec.Temperature, hum, rec.Flags); err != nil {
-				return 0, fmt.Errorf("failed to insert datalogger record: %w", err)
+			chunk := records[start:end]
+			args := make([]any, 0, len(chunk)*5)
+			for _, rec := range chunk {
+				var hum any
+				if rec.Humidity != nil {
+					hum = *rec.Humidity
+				}
+				args = append(args, sessionID, strings.TrimSpace(rec.Timestamp), rec.Temperature, hum, rec.Flags)
+			}
+			query := `INSERT INTO datalogger_records (session_id, timestamp, temperature, humidity, flags) VALUES ` +
+				multiRowPlaceholders(len(chunk), 5)
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return 0, fmt.Errorf("failed to insert datalogger records batch: %w", err)
 			}
 		}
 	}

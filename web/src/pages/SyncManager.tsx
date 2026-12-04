@@ -14,8 +14,9 @@ import {
   IconWorld,
   IconCalendar,
   IconRefresh,
+  IconDatabase,
 } from '@tabler/icons-solidjs';
-import { getStatus, getSyncHistory, getConfig, triggerSync, subscribeSyncEvents } from '../api';
+import { getStatus, getSyncHistory, getConfig, getSystemInfo, triggerSync, subscribeSyncEvents } from '../api';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '~/components/ui/card';
 import {
   TableHeader,
@@ -30,6 +31,7 @@ import { Button } from '~/components/ui/button';
 import { Skeleton } from '~/components/ui/skeleton';
 import { TableSkeleton } from '~/components/TableSkeleton';
 import { Badge } from '../components/Badge';
+import { Badge as UiBadge } from '~/components/ui/badge';
 
 export const SyncManager: Component = () => {
   const { t } = useI18n();
@@ -37,6 +39,24 @@ export const SyncManager: Component = () => {
   const [status, { refetch: refetchStatus }] = createResource(() => auth.can('sync:read'), getStatus);
   const [history, { refetch: refetchHistory }] = createResource(() => auth.can('sync:read'), () => getSyncHistory({ limit: 10 }));
   const [config] = createResource(() => auth.can('system:read'), getConfig);
+  const [system, { refetch: refetchSystem }] = createResource(() => auth.can('system:read'), getSystemInfo);
+  const dbStatLabel = (key: string): string => {
+    const labels: Record<string, string> = {
+      database: t('settings.dbStatLabels.database'),
+      schema: t('settings.dbStatLabels.schema'),
+      database_size: t('settings.dbStatLabels.database_size'),
+      active_connections: t('settings.dbStatLabels.active_connections'),
+      cache_hit_ratio: t('settings.dbStatLabels.cache_hit_ratio'),
+      pool_connections: t('settings.dbStatLabels.pool_connections'),
+      journal_mode: t('settings.dbStatLabels.journal_mode'),
+      page_size: t('settings.dbStatLabels.page_size'),
+      page_count: t('settings.dbStatLabels.page_count'),
+      freelist_count: t('settings.dbStatLabels.freelist_count'),
+      foreign_keys: t('settings.dbStatLabels.foreign_keys'),
+    };
+    return labels[key] ?? key.replace(/_/g, ' ');
+  };
+  const dbStatEntries = () => Object.entries(system()?.database?.stats ?? {}).sort(([a], [b]) => a.localeCompare(b));
 
   // Live SSE sync state
   const [isSyncing, setIsSyncing] = createSignal(false);
@@ -80,6 +100,7 @@ export const SyncManager: Component = () => {
         if (auth.can('sync:read')) {
           void refetchStatus();
           void refetchHistory();
+          if (auth.can('system:read')) void refetchSystem();
         }
       }
     }
@@ -247,6 +268,83 @@ export const SyncManager: Component = () => {
               </div>
             </div>
           </div>
+        </CardContent>
+      </Card>
+      </Show>
+
+      {/* Active Database Status Card */}
+      <Show when={auth.can('system:read')}>
+      <Card>
+        <CardHeader class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 space-y-0">
+          <div class="flex items-center gap-2">
+            <IconDatabase class="size-5 text-primary" />
+            <div>
+              <CardTitle class="text-base font-semibold">{t('settings.dbDiagnosticsTitle')}</CardTitle>
+              <CardDescription>{t('settings.dbDiagnosticsDesc')}</CardDescription>
+            </div>
+          </div>
+          <Show when={system()?.database}>
+            {(db) => (
+              <div class="flex items-center gap-2">
+                <UiBadge variant="outline" class="font-mono text-xs uppercase">{db().driver}</UiBadge>
+                <UiBadge variant={db().connected ? 'success' : 'error'} class="text-xs">
+                  {db().connected ? t('settings.dbConnected') : t('settings.dbDisconnected')}
+                </UiBadge>
+              </div>
+            )}
+          </Show>
+        </CardHeader>
+        <CardContent class="space-y-4">
+          <Show when={!system.loading} fallback={<Skeleton class="h-24 w-full" />}>
+            <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div class="rounded-lg border bg-muted/20 p-3.5 space-y-1">
+                <div class="text-xs text-muted-foreground font-medium">{t('settings.dbEngine')}</div>
+                <div class="text-sm font-semibold">{system()?.database?.engine || system()?.db_driver || '-'}</div>
+              </div>
+              <div class="rounded-lg border bg-muted/20 p-3.5 space-y-1">
+                <div class="text-xs text-muted-foreground font-medium">{t('settings.dbSchemaVersion')}</div>
+                <div class="text-sm font-mono font-semibold">
+                  {system()?.database ? `v${system()!.database!.schema_version} / v${system()!.database!.required_version}` : '-'}
+                </div>
+              </div>
+              <div class="rounded-lg border bg-muted/20 p-3.5 space-y-1">
+                <div class="text-xs text-muted-foreground font-medium">{t('settings.dbPath')}</div>
+                <div class="text-xs font-mono font-semibold text-foreground break-all">
+                  {system()?.database?.location || system()?.db_path || '-'}
+                </div>
+              </div>
+            </div>
+
+            <Show when={dbStatEntries().length > 0}>
+              <div class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                <For each={dbStatEntries()}>
+                  {([key, value]) => (
+                    <div class="rounded-lg border bg-muted/15 p-3 space-y-1">
+                      <div class="text-[11px] text-muted-foreground">{dbStatLabel(key)}</div>
+                      <div class="text-xs font-mono font-semibold text-foreground break-all">{value}</div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+
+            <Show when={system()?.tables}>
+              {(tables) => (
+                <div class="grid gap-2.5 sm:grid-cols-3">
+                  <For each={Object.entries(tables())}>
+                    {([tbl, stat]) => (
+                      <div class="rounded-lg border bg-muted/10 px-3.5 py-2.5 flex items-center justify-between">
+                        <span class="font-mono text-xs text-muted-foreground">{tbl}</span>
+                        <span class="text-xs font-semibold tabular-nums">
+                          {stat.row_count.toLocaleString()} {t('settings.rowsUnit')}
+                        </span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              )}
+            </Show>
+          </Show>
         </CardContent>
       </Card>
       </Show>

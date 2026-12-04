@@ -221,7 +221,9 @@ type SystemResponse struct {
 	GoVersion     string                       `json:"go_version"`
 	UptimeSeconds int64                        `json:"uptime_seconds"`
 	Port          string                       `json:"port"`
+	DBDriver      string                       `json:"db_driver"`
 	DBPath        string                       `json:"db_path"`
+	Database      *storage.DatabaseStatus      `json:"database,omitempty"`
 	Tables        map[string]storage.TableStat `json:"tables"`
 }
 
@@ -907,14 +909,32 @@ func (s *Server) handleConfig(ctx context.Context, input *struct{}) (*ConfigOutp
 func (s *Server) handleSystem(ctx context.Context, input *struct{}) (*SystemOutput, error) {
 	cfg := s.appConfig
 	port := "8080"
+	dbDriver := string(storage.SQLite)
 	dbPath := "data/warehouse.db"
 	if cfg != nil {
 		port = cfg.Port
-		dbPath = cfg.DBPath
+		if strings.TrimSpace(cfg.DBDriver) != "" {
+			dbDriver = strings.TrimSpace(cfg.DBDriver)
+		}
+		if dbDriver == string(storage.Postgres) {
+			dbPath = ""
+		} else if strings.TrimSpace(cfg.DBPath) != "" {
+			dbPath = cfg.DBPath
+		}
 	}
 
 	var tables map[string]storage.TableStat
+	var dbStatus *storage.DatabaseStatus
 	if s.store != nil {
+		if st, err := s.store.GetDatabaseStatus(ctx); err == nil && st != nil {
+			dbStatus = st
+			if st.Driver != "" {
+				dbDriver = st.Driver
+			}
+			if st.Location != "" {
+				dbPath = st.Location
+			}
+		}
 		tStats, err := s.store.GetTableStats(ctx)
 		if err == nil {
 			tables = tStats
@@ -934,7 +954,9 @@ func (s *Server) handleSystem(ctx context.Context, input *struct{}) (*SystemOutp
 		GoVersion:     runtime.Version(),
 		UptimeSeconds: uptime,
 		Port:          port,
+		DBDriver:      dbDriver,
 		DBPath:        dbPath,
+		Database:      dbStatus,
 		Tables:        tables,
 	}
 	return &SystemOutput{Body: resp}, nil

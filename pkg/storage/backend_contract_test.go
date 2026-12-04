@@ -108,6 +108,17 @@ func testBackendRuntime(t *testing.T, store *Storage) {
 	if err != nil || summary.TotalOrders != 1 || len(summary.DailyOrders) != 1 { t.Fatalf("summary: %+v %v", summary, err) }
 	if _, err := store.GetDashboardPressure(ctx, "2026-01-01", "2026-01-31"); err != nil { t.Fatal(err) }
 	if policies, err := store.GetWorkdayPolicies(ctx); err != nil || len(policies) == 0 { t.Fatalf("policies: %+v %v", policies, err) }
+	if err := store.SetWorkdayPolicy(ctx, "2026-01-01", []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday"}); err != nil { t.Fatalf("set workday policy: %v", err) }
+	dbStatus, err := store.GetDatabaseStatus(ctx)
+	if err != nil || !dbStatus.Connected || dbStatus.SchemaVersion != 2 || dbStatus.RequiredVersion != 2 || dbStatus.Engine == "" || dbStatus.Location == "" || dbStatus.Stats["pool_connections"] == "" {
+		t.Fatalf("database status: %+v %v", dbStatus, err)
+	}
+	if dbStatus.Driver == string(Postgres) && (dbStatus.Stats["database"] == "" || dbStatus.Stats["schema"] == "" || dbStatus.Stats["database_size"] == "" || strings.Contains(dbStatus.Location, "@")) {
+		t.Fatalf("postgres status stats/redaction: %+v", dbStatus)
+	}
+	if dbStatus.Driver == string(SQLite) && (dbStatus.Stats["journal_mode"] == "" || dbStatus.Stats["page_size"] == "" || dbStatus.Stats["database_size"] == "") {
+		t.Fatalf("sqlite status stats: %+v", dbStatus)
+	}
 	u, err := store.UpsertUser(ctx, "Admin@Example.test", "Admin", "")
 	if err != nil { t.Fatal(err) }
 	v, err := store.UpsertUser(ctx, "admin@example.test", "Updated", "")
