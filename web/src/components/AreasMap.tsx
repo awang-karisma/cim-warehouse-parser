@@ -32,10 +32,10 @@ import {
   type BasemapMode,
 } from '~/components/mapStyles';
 import {
-  NTB_AREAS_GEOJSON,
+  AREAS_GEOJSON,
   REGION_BOUNDS,
-  normalizeNtbAreaPolygonName,
-} from '~/data/ntbAreasGeojson';
+  normalizeAreaPolygonName,
+} from '~/data/areasGeojson';
 
 export interface AreasMapProps {
   areas: AreaSummary[];
@@ -124,7 +124,7 @@ export const AreasMap: Component<AreasMapProps> = (props) => {
     >();
 
     for (const area of props.areas) {
-      const polyName = normalizeNtbAreaPolygonName(area.name);
+      const polyName = normalizeAreaPolygonName(area.name);
       if (!polyName) continue;
       const existing = statsByPolygon.get(polyName);
       if (!existing) {
@@ -150,11 +150,11 @@ export const AreasMap: Component<AreasMapProps> = (props) => {
       }
     }
 
-    const selectedNorm = normalizeNtbAreaPolygonName(props.selectedArea || '');
+    const selectedNorm = normalizeAreaPolygonName(props.selectedArea || '');
 
     return {
       type: 'FeatureCollection',
-      features: NTB_AREAS_GEOJSON.features.map((f) => {
+      features: AREAS_GEOJSON.features.map((f) => {
         const polyName = f.properties.name;
         const stat = statsByPolygon.get(polyName);
         return {
@@ -601,7 +601,7 @@ export const AreasMap: Component<AreasMapProps> = (props) => {
     map.setFilter('ntb-clients-halo', ['==', ['get', 'name'], client ? client.name : '']);
   });
 
-  const handleFitNTB = () => {
+  const handleFitRegion = () => {
     map?.fitBounds(REGION_BOUNDS, { padding: 28, duration: 400 });
   };
 
@@ -667,7 +667,7 @@ export const AreasMap: Component<AreasMapProps> = (props) => {
             variant="outline"
             size="sm"
             class="h-8 gap-1.5 text-xs"
-            onClick={handleFitNTB}
+            onClick={handleFitRegion}
           >
             <IconFocus2 class="size-3.5" />
             <span>{t('areas.fitNtb')}</span>

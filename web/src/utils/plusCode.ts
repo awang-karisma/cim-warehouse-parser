@@ -1,4 +1,4 @@
-import { NTB_AREA_CENTERS, normalizeNtbAreaPolygonName } from '~/data/ntbAreasGeojson';
+import { AREA_CENTERS, normalizeAreaPolygonName } from '~/data/areasGeojson';
 
 // Open Location Code (Plus Code) specification constants
 const SEPARATOR = '+';
@@ -224,14 +224,14 @@ function resolveReferencePoint(localityHint: string, area?: string): [number, nu
   if (lowerHint) {
     for (const [needle, canonical] of LOCALITY_ALIASES) {
       if (lowerHint.includes(needle)) {
-        const center = NTB_AREA_CENTERS[canonical];
+        const center = AREA_CENTERS[canonical];
         if (center) return [center[1], center[0]]; // [lat, lng]
       }
     }
   }
   if (area) {
-    const normalized = normalizeNtbAreaPolygonName(area);
-    const center = NTB_AREA_CENTERS[normalized] || NTB_AREA_CENTERS[area.trim()];
+    const normalized = normalizeAreaPolygonName(area);
+    const center = AREA_CENTERS[normalized] || AREA_CENTERS[area.trim()];
     if (center) {
       return [center[1], center[0]]; // [lat, lng]
     }

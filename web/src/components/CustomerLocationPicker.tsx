@@ -21,7 +21,7 @@ import {
   tileCacheBust,
   type BasemapMode,
 } from './mapStyles';
-import { NTB_AREA_CENTERS, normalizeNtbAreaPolygonName } from '~/data/ntbAreasGeojson';
+import { AREA_CENTERS, normalizeAreaPolygonName } from '~/data/areasGeojson';
 import { decodePlusCode } from '~/utils/plusCode';
 export interface ParsedCoordinates {
   valid: boolean;
@@ -114,8 +114,8 @@ const PickerMapCanvas: Component<PickerMapCanvasProps> = (props) => {
       initialCenter = [props.lng, props.lat];
       initialZoom = 15;
     } else if (props.area) {
-      const normalized = normalizeNtbAreaPolygonName(props.area);
-      const areaCenter = NTB_AREA_CENTERS[normalized] || NTB_AREA_CENTERS[props.area.trim()];
+      const normalized = normalizeAreaPolygonName(props.area);
+      const areaCenter = AREA_CENTERS[normalized] || AREA_CENTERS[props.area.trim()];
       if (areaCenter) {
         initialCenter = areaCenter;
         initialZoom = 10;

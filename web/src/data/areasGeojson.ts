@@ -2,23 +2,18 @@ import type * as GeoJSON from 'geojson';
 import rawNtbAreas from './ntbAreas.json';
 import rawBaliAreas from './baliAreas.json';
 
-export interface NtbAreaProperties {
+export interface AreaProperties {
   name: string;
   code: string;
   type: string;
 }
-
-export const NTB_BOUNDS: [[number, number], [number, number]] = [
-  [115.75, -9.15],
-  [119.38, -8.05],
-];
 
 export const REGION_BOUNDS: [[number, number], [number, number]] = [
   [114.43, -9.15],
   [119.38, -8.05],
 ];
 
-export const NTB_AREA_CENTERS: Record<string, [number, number]> = {
+export const AREA_CENTERS: Record<string, [number, number]> = {
   Mataram: [116.1167, -8.5833],
   'Kota Mataram': [116.1167, -8.5833],
   Ampenan: [116.0772, -8.5736],
@@ -47,7 +42,7 @@ export const NTB_AREA_CENTERS: Record<string, [number, number]> = {
   Semarapura: [115.40, -8.53],
   Tabanan: [115.12, -8.54],
 };
-export function normalizeNtbAreaPolygonName(areaName: string): string {
+export function normalizeAreaPolygonName(areaName: string): string {
   const cleaned = areaName.trim();
   if (!cleaned) return '';
   const lower = cleaned.toLowerCase();
@@ -111,12 +106,12 @@ export function normalizeNtbAreaPolygonName(areaName: string): string {
   return cleaned;
 }
 
-const ntbFeatures = (rawNtbAreas as GeoJSON.FeatureCollection<GeoJSON.Polygon | GeoJSON.MultiPolygon, NtbAreaProperties>).features;
-const baliFeatures = (rawBaliAreas as GeoJSON.FeatureCollection<GeoJSON.Polygon | GeoJSON.MultiPolygon, NtbAreaProperties>).features;
+const ntbFeatures = (rawNtbAreas as GeoJSON.FeatureCollection<GeoJSON.Polygon | GeoJSON.MultiPolygon, AreaProperties>).features;
+const baliFeatures = (rawBaliAreas as GeoJSON.FeatureCollection<GeoJSON.Polygon | GeoJSON.MultiPolygon, AreaProperties>).features;
 
-export const NTB_AREAS_GEOJSON: GeoJSON.FeatureCollection<
+export const AREAS_GEOJSON: GeoJSON.FeatureCollection<
   GeoJSON.Polygon | GeoJSON.MultiPolygon,
-  NtbAreaProperties
+  AreaProperties
 > = {
   type: 'FeatureCollection',
   features: [...ntbFeatures, ...baliFeatures],
