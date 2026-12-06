@@ -206,6 +206,17 @@ const LOCALITY_ALIASES: Array<[string, string]> = [
   ['sumbawa', 'Sumbawa'],
   ['dompu', 'Dompu'],
   ['bima', 'Bima'],
+  ['kota denpasar', 'Denpasar'],
+  ['denpasar', 'Denpasar'],
+  ['badung', 'Badung'],
+  ['bangli', 'Bangli'],
+  ['buleleng', 'Buleleng'],
+  ['singaraja', 'Buleleng'],
+  ['gianyar', 'Gianyar'],
+  ['jembrana', 'Jembrana'],
+  ['karangasem', 'Karangasem'],
+  ['klungkung', 'Klungkung'],
+  ['tabanan', 'Tabanan'],
 ];
 
 function resolveReferencePoint(localityHint: string, area?: string): [number, number] {

@@ -33,7 +33,7 @@ import {
 } from '~/components/mapStyles';
 import {
   NTB_AREAS_GEOJSON,
-  NTB_BOUNDS,
+  REGION_BOUNDS,
   normalizeNtbAreaPolygonName,
 } from '~/data/ntbAreasGeojson';
 
@@ -446,7 +446,7 @@ export const AreasMap: Component<AreasMapProps> = (props) => {
     map = new maplibregl.Map({
       container: mapContainerEl,
       style: getBasemapStyle(mode, dark, bust, useCarto),
-      bounds: NTB_BOUNDS,
+      bounds: REGION_BOUNDS,
       fitBoundsOptions: { padding: 28 },
       attributionControl: { compact: true },
     });
@@ -602,7 +602,7 @@ export const AreasMap: Component<AreasMapProps> = (props) => {
   });
 
   const handleFitNTB = () => {
-    map?.fitBounds(NTB_BOUNDS, { padding: 28, duration: 400 });
+    map?.fitBounds(REGION_BOUNDS, { padding: 28, duration: 400 });
   };
 
   const tooltipStyle = (x: number, y: number) => {
