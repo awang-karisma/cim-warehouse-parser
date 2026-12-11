@@ -245,6 +245,15 @@ export async function downloadFile(path: string, filename: string) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
+export type SheetsConnectionState = 'disabled' | 'not_connected' | 'connected' | 'reconnect_required';
+export const getSheetsConnection = () => apiFetch<{ state: SheetsConnectionState }>('/api/v1/sheets-connection');
+export const startSheetsConnection = () => apiFetch<{ authorization_url: string }>('/api/v1/sheets-connection/start', { method: 'POST' });
+export async function disconnectSheetsConnection(): Promise<void> {
+  const session = apiSession.signal;
+  await apiResponse('/api/v1/sheets-connection', { method: 'DELETE' });
+  session.throwIfAborted();
+}
+
 
 export const getStats = () => apiFetch<Stats>('/api/v1/stats');
 

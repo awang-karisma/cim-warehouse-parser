@@ -50,6 +50,7 @@ export type Permission =
   | "role:delete"
   | "role:read"
   | "role:update"
+  | "sheets_connection:configure"
   | "shipping:print"
   | "sync:read"
   | "sync:trigger"

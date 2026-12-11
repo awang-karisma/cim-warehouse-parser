@@ -123,7 +123,8 @@ type SyncEvent struct {
 type Worker struct {
 	cfg                        Config
 	store                      *storage.Storage
-	fetcher                    Fetcher
+	source                     func(context.Context) (Fetcher, error)
+	immediate                  chan struct{}
 	loc                        *time.Location
 	startMin                   int // minutes from midnight (0..1439)
 	endMin                     int // minutes from midnight (0..1439)
@@ -152,6 +153,17 @@ func New(cfg Config, store *storage.Storage, fetcher Fetcher) (*Worker, error) {
 		} else {
 			return nil, errors.New("fetcher or CSVFallbackPath must be provided")
 		}
+	}
+	return NewWithFetcherSource(cfg, store, func(context.Context) (Fetcher, error) { return fetcher, nil })
+}
+
+// NewWithFetcherSource resolves the source once for each sync run.
+func NewWithFetcherSource(cfg Config, store *storage.Storage, source func(context.Context) (Fetcher, error)) (*Worker, error) {
+	if store == nil {
+		return nil, errors.New("storage cannot be nil")
+	}
+	if source == nil {
+		return nil, errors.New("fetcher source cannot be nil")
 	}
 
 	// Apply configuration defaults
@@ -201,7 +213,8 @@ func New(cfg Config, store *storage.Storage, fetcher Fetcher) (*Worker, error) {
 	w := &Worker{
 		cfg:                        cfg,
 		store:                      store,
-		fetcher:                    fetcher,
+		source:                     source,
+		immediate:                  make(chan struct{}, 1),
 		loc:                        loc,
 		startMin:                   startMin,
 		endMin:                     endMin,
@@ -396,7 +409,15 @@ func (w *Worker) RunOnce(ctx context.Context, force bool) error {
 		return fmt.Errorf("failed to load workday policies: %w", err)
 	}
 
-	items, orders, err := w.fetcher.Fetch(ctx, aliases)
+	fetcher, err := w.source(ctx)
+	if err == nil && fetcher == nil {
+		err = errors.New("fetcher source returned nil")
+	}
+	var items []model.NormalizedItem
+	var orders []model.Order
+	if err == nil {
+		items, orders, err = fetcher.Fetch(ctx, aliases)
+	}
 	if err != nil {
 		duration := time.Since(startTime)
 		w.mu.Lock()
@@ -439,7 +460,7 @@ func (w *Worker) RunOnce(ctx context.Context, force bool) error {
 	w.broadcast(SyncEvent{Status: string(model.Syncing), Message: "writing to database"})
 	err = w.store.SyncMirror(ctx, items, orders)
 	if err == nil {
-		if poFetcher, ok := w.fetcher.(PurchaseOrderFetcher); ok {
+		if poFetcher, ok := fetcher.(PurchaseOrderFetcher); ok {
 			poAliases := make(map[string]string, len(aliases))
 			for k, v := range aliases {
 				poAliases[k] = v.Canonical
@@ -530,6 +551,14 @@ func emitSyncFailure(ctx context.Context, stage, trigger string, duration time.D
 	})
 }
 
+// RequestImmediateSync queues one forced run without blocking the caller.
+func (w *Worker) RequestImmediateSync() {
+	select {
+	case w.immediate <- struct{}{}:
+	default:
+	}
+}
+
 // Start runs the worker sync loop with a ticker at cfg.Interval until ctx is cancelled.
 func (w *Worker) Start(ctx context.Context) {
 	ticker := time.NewTicker(w.cfg.Interval)
@@ -544,6 +573,10 @@ func (w *Worker) Start(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-w.immediate:
+			if err := w.RunOnce(ctx, true); err != nil {
+				log.Printf("warning: immediate sync error: %v", err)
+			}
 		case <-ticker.C:
 			if err := w.RunOnce(ctx, false); err != nil {
 				log.Printf("warning: scheduled sync error: %v", err)

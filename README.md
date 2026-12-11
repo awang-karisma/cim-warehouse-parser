@@ -215,6 +215,14 @@ To automatically generate and append it to `.env`:
 ```bash
 sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
 ```
+### Private Google Sheets connection
+
+Enable the Sheets API and create a separate Google Web OAuth client. Register the exact callback `https://<app-origin>/api/v1/sheets-connection/callback` (HTTP is permitted only on localhost or loopback). Set all four `SHEETS_OAUTH_*` variables below, `GOOGLE_CLIENT_ID` for Warehouse sign-in, and the deployment's bare `SPREADSHEET_ID`. Generate the encryption key with `openssl rand -hex 32` and keep it stable across restarts and database moves. Do not log callback query strings at the reverse proxy.
+
+In Settings, an operator with `sheets_connection:configure` and `sync:trigger` connects a Google account with Viewer access to the configured file. This shared authorization is independent of Warehouse sign-in; it persists after sign-out and requests a sync immediately after connection. The application requests `spreadsheets.readonly`, which permits the consenting account to read its accessible spreadsheets; a dedicated Viewer shared only on the target file limits exposure. External OAuth apps in Testing typically expire refresh grants after seven days; use an internal Workspace app or a production consent app with any required verification for durable access. See [Google's web-server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server) and [Sheets scopes](https://developers.google.com/workspace/sheets/api/scopes).
+
+OAuth mode never falls back to service-account, API-key, or CSV data when disconnected or invalid. Existing mirrored data remains intact. Disconnect stops future syncs without revoking Google consent or removing the mirror. Losing the encryption key or changing the OAuth client ID or spreadsheet ID requires reconnecting. With all four OAuth settings blank, existing source selection remains unchanged.
+
 ### Environment Variables Reference
 
 | Variable | Default | Description |
@@ -234,6 +242,10 @@ sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
 | `GOOGLE_API_KEY` | `""` | Google Cloud API key for public sheet access. |
 | `CSV_FALLBACK_PATH` | `testdata/orders_sample.csv` | Local fallback file when remote source is unavailable. |
 | `GOOGLE_CLIENT_ID` | `""` | Google OAuth 2.0 Web Client ID. Leave blank to disable auth. |
+| `SHEETS_OAUTH_CLIENT_ID` | `""` | Separate Google Web OAuth client ID for the shared Sheets connection. |
+| `SHEETS_OAUTH_CLIENT_SECRET` | `""` | Sheets OAuth client secret; never exposed through the API. |
+| `SHEETS_OAUTH_REDIRECT_URL` | `""` | Exact application-origin callback ending in `/api/v1/sheets-connection/callback`. |
+| `SHEETS_OAUTH_ENCRYPTION_KEY` | `""` | Stable 64-character hex key for encrypted authorization records. |
 | `JWT_SECRET` | `""` | HMAC-SHA256 signing key (auto-generates random 32-byte key if unset). |
 | `SUPERADMIN_EMAILS` | `""` | Comma-separated recovery accounts with implicit superadmin access. At least one nonblank entry is required when `GOOGLE_CLIENT_ID` is set. |
 | `ACCURATE_PROVIDER` | `""` | Accurate Online provider (`"official"`, `"web"`, or empty/disabled). |
@@ -408,6 +420,8 @@ Business endpoints are under `/api/v1`. A slash-separated pair of methods and ca
 | `/deliveries`, `/deliveries/stats` | GET | `timeline:read` |
 | `/status`, `/sync/history`, `/sync/events` | GET | `sync:read` (the stream rechecks before sending events) |
 | `/sync`; `/admin/clear-database` | POST | `sync:trigger`; `database:clear` |
+| `/sheets-connection` | GET / DELETE | `sheets_connection:configure` |
+| `/sheets-connection/start`, `/sheets-connection/callback` | POST / GET | `sheets_connection:configure` and `sync:trigger` |
 | `/system`, `/config` | GET | `system:read` |
 | `/workday-policies` | GET / PUT | `workday:read` / `workday:update` |
 | `/delivery-flow/candidates`, `/delivery-runs`, `/delivery-runs/{id}` | GET | `delivery:read` |

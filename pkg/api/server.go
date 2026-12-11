@@ -8,6 +8,7 @@ import (
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate/session"
 	"github.com/awang-karisma/warehouse-parser/pkg/config"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
+	"github.com/awang-karisma/warehouse-parser/pkg/sheetsconnection"
 	"github.com/awang-karisma/warehouse-parser/pkg/storage"
 	"github.com/awang-karisma/warehouse-parser/pkg/telemetry"
 	"github.com/awang-karisma/warehouse-parser/pkg/tilecache"
@@ -38,6 +39,7 @@ type Config struct {
 	AccurateProvider accurate.Provider
 	AccurateSession  *session.Manager
 	AccurateRegistry *adapter.Registry
+	SheetsConnection *sheetsconnection.Connection
 	TileCache        *tilecache.Cache
 }
 
@@ -51,6 +53,7 @@ type Server struct {
 	accurateProvider accurate.Provider
 	accurateSession  *session.Manager
 	accurateRegistry *adapter.Registry
+	sheetsConnection *sheetsconnection.Connection
 	tileCache        *tilecache.Cache
 	startTime        time.Time
 	policyRoutes     map[string]struct{}
@@ -98,10 +101,18 @@ func New(cfg Config) *Server {
 		accurateProvider: cfg.AccurateProvider,
 		accurateSession:  cfg.AccurateSession,
 		accurateRegistry: cfg.AccurateRegistry,
+		sheetsConnection: cfg.SheetsConnection,
 		tileCache:        tc,
 		policyRoutes:     make(map[string]struct{}),
 	}
 	// Middlewares
+	app.Use(func(c fiber.Ctx) error {
+		if c.Path() == "/api/v1/sheets-connection/callback" {
+			c.Set("Cache-Control", "no-store")
+			c.Set("Referrer-Policy", "no-referrer")
+		}
+		return c.Next()
+	})
 	app.Use(s.telemetryMiddleware)
 	app.Use(recover.New(recover.Config{
 		EnableStackTrace: true,
@@ -145,6 +156,10 @@ func New(cfg Config) *Server {
 	s.registerRaw(http.MethodPost, "/api/v1/customer-aliases/import", allOf(model.PermAliasImport), s.handleImportCustomerAliases)
 	s.registerRaw(http.MethodGet, "/api/v1/map-tiles/config", anyOf(model.PermAreaRead, model.PermCustomerRead, model.PermAliasRead, model.PermAliasWrite), s.handleGetMapTileConfig)
 	s.registerRaw(http.MethodGet, "/api/v1/map-tiles/:provider/:z/:x/:y", anyOf(model.PermAreaRead, model.PermCustomerRead, model.PermAliasRead, model.PermAliasWrite), s.handleGetMapTile)
+	s.registerRaw(http.MethodGet, "/api/v1/sheets-connection", allOf(model.PermSheetsConnectionConfigure), s.handleSheetsStatus)
+	s.registerRaw(http.MethodPost, "/api/v1/sheets-connection/start", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsStart)
+	s.registerRaw(http.MethodDelete, "/api/v1/sheets-connection", allOf(model.PermSheetsConnectionConfigure), s.handleSheetsDisconnect)
+	s.registerRaw(http.MethodGet, "/api/v1/sheets-connection/callback", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsCallback)
 	// Auth routes (raw Fiber routes)
 	s.registerRaw(http.MethodGet, "/auth/config", publicPolicy, s.handleAuthConfig)
 	s.registerRaw(http.MethodPost, "/auth/google/callback", publicPolicy, s.handleGoogleCallback)

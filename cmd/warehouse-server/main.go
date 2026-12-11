@@ -22,6 +22,7 @@ import (
 	"github.com/awang-karisma/warehouse-parser/pkg/accurate/session"
 	"github.com/awang-karisma/warehouse-parser/pkg/api"
 	"github.com/awang-karisma/warehouse-parser/pkg/config"
+	"github.com/awang-karisma/warehouse-parser/pkg/sheetsconnection"
 	"github.com/awang-karisma/warehouse-parser/pkg/storage"
 	"github.com/awang-karisma/warehouse-parser/pkg/telemetry"
 	"github.com/awang-karisma/warehouse-parser/pkg/worker"
@@ -84,6 +85,10 @@ func main() {
 	}) {
 		log.Fatal("SUPERADMIN_EMAILS must include a recovery account when authentication is enabled")
 	}
+	sheetsCfg, sheetsOAuthEnabled, err := sheetsOAuthConfig(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	telemetryProvider, err := telemetry.Setup(context.Background(), cfg.TelemetryConfig())
 	if err != nil {
@@ -100,11 +105,19 @@ func main() {
 	}
 	defer store.Close()
 
-	// 3. Initialize fetcher (Sheets or CSV fallback)
-	fetcher := initFetcher(cfg)
-
-	// 4. Initialize worker
-	w, err := worker.New(cfg.WorkerConfig(), store, fetcher)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var sheetsManager *sheetsconnection.Connection
+	var w *worker.Worker
+	if sheetsOAuthEnabled {
+		sheetsManager, err = sheetsconnection.New(ctx, sheetsCfg, store)
+		if err != nil {
+			log.Fatalf("failed to initialize Sheets connection: %v", err)
+		}
+		w, err = worker.NewWithFetcherSource(cfg.WorkerConfig(), store, sheetsManager.Fetcher)
+	} else {
+		w, err = worker.New(cfg.WorkerConfig(), store, initFetcher(cfg))
+	}
 	if err != nil {
 		log.Fatalf("failed to initialize worker: %v", err)
 	}
@@ -141,6 +154,7 @@ func main() {
 		AccurateProvider: accProv,
 		AccurateSession:  accSession,
 		AccurateRegistry: accRegistry,
+		SheetsConnection: sheetsManager,
 	})
 
 	if embeddedFS != nil {
@@ -176,8 +190,6 @@ func main() {
 	}()
 
 	// 6. Start sync worker in background (initial sync and periodic loop)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	log.Println("Starting background sync worker...")
 	go w.Start(ctx)

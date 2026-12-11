@@ -50,7 +50,7 @@ const Home: Component = () => {
   const auth = useAuth();
   const first = () => WORKSPACE_DESTINATIONS.find((route) => canAccessRoute(auth, route)) ?? (
     canAccessRoute(auth, ROUTES.settings) && auth.canAny(
-      'system:read', 'workday:read', 'workday:update', 'accurate:read', 'accurate:create',
+      'system:read', 'sheets_connection:configure', 'workday:read', 'workday:update', 'accurate:read', 'accurate:create',
       'accurate:update', 'accurate:delete', 'sync:trigger', 'database:clear',
     ) ? ROUTES.settings : undefined
   );

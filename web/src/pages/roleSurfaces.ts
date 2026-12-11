@@ -25,7 +25,7 @@ export const ROLE_SURFACES: readonly RoleSurfaceDefinition[] = [
   { key: 'customers', routes: [ROUTES.customers, ROUTES.customerAliases, ROUTES.areas], resources: ['customer', 'alias', 'area'] },
   { key: 'barcode', routes: [ROUTES.barcode, ROUTES.shippingLabels], resources: ['barcode', 'design', 'preset', 'accurate', 'shipping'] },
   { key: 'datalogger', routes: [ROUTES.datalogger], resources: ['logger_session', 'logger_profile', 'logger_device'] },
-  { key: 'system', routes: [ROUTES.sync, ROUTES.settings], resources: ['sync', 'system', 'workday', 'database'] },
+  { key: 'system', routes: [ROUTES.sync, ROUTES.settings], resources: ['sync', 'system', 'workday', 'database', 'sheets_connection'] },
   { key: 'access', routes: [ROUTES.users, ROUTES.roles], resources: ['user', 'role'] },
 ];
 
@@ -37,6 +37,7 @@ export const PERMISSION_PREREQUISITES: Readonly<Partial<Record<Permission, reado
 
 export const SENSITIVE_PERMISSIONS: Readonly<Partial<Record<Permission, true>>> = {
   'database:clear': true,
+  'sheets_connection:configure': true,
   'alias:import': true,
   'accurate:update': true,
   'accurate:delete': true,

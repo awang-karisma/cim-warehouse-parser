@@ -58,6 +58,7 @@ import { Badge } from '../components/Badge';
 import { Badge as UiBadge } from '~/components/ui/badge';
 import { TableSkeleton } from '~/components/TableSkeleton';
 import { AccurateSettings } from '~/components/AccurateSettings';
+import { SheetsConnectionSettings } from '~/components/SheetsConnectionSettings';
 export const Settings: Component = () => {
   const { t, locale, setLocale } = useI18n();
   const { colorMode, setColorMode } = useColorMode();
@@ -308,6 +309,10 @@ export const Settings: Component = () => {
           </div>
         </CardHeader>
       </Card>
+
+      <Show when={auth.user() && auth.can('sheets_connection:configure')}>
+        <SheetsConnectionSettings />
+      </Show>
 
       {/* 2-Column: Server Runtime + Sync Config */}
       <Show when={auth.can('system:read')}>

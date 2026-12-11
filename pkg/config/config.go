@@ -40,6 +40,10 @@ type Config struct {
 	CSVFallbackPath                string        `mapstructure:"csv_fallback_path" json:"csv_fallback_path"`
 	SyncBypassWorkHoursOnFirstSync bool          `mapstructure:"sync_bypass_work_hours_on_first_sync" json:"sync_bypass_work_hours_on_first_sync"`
 	GoogleClientID                 string        `mapstructure:"google_client_id" json:"google_client_id"`
+	SheetsOAuthClientID            string        `mapstructure:"sheets_oauth_client_id" json:"-"`
+	SheetsOAuthClientSecret        string        `mapstructure:"sheets_oauth_client_secret" json:"-"`
+	SheetsOAuthRedirectURL         string        `mapstructure:"sheets_oauth_redirect_url" json:"-"`
+	SheetsOAuthEncryptionKey       string        `mapstructure:"sheets_oauth_encryption_key" json:"-"`
 	JWTSecret                      string        `mapstructure:"jwt_secret" json:"jwt_secret"`
 	SuperadminEmails               string        `mapstructure:"superadmin_emails" json:"superadmin_emails"`
 	AccurateProvider               string        `mapstructure:"accurate_provider" json:"accurate_provider"`
@@ -130,6 +134,10 @@ func Load(envFiles ...string) (*Config, error) {
 	v.SetDefault("csv_fallback_path", defaults.CSVFallbackPath)
 	v.SetDefault("sync_bypass_work_hours_on_first_sync", defaults.SyncBypassWorkHoursOnFirstSync)
 	v.SetDefault("google_client_id", defaults.GoogleClientID)
+	v.SetDefault("sheets_oauth_client_id", defaults.SheetsOAuthClientID)
+	v.SetDefault("sheets_oauth_client_secret", defaults.SheetsOAuthClientSecret)
+	v.SetDefault("sheets_oauth_redirect_url", defaults.SheetsOAuthRedirectURL)
+	v.SetDefault("sheets_oauth_encryption_key", defaults.SheetsOAuthEncryptionKey)
 	v.SetDefault("jwt_secret", defaults.JWTSecret)
 	v.SetDefault("superadmin_emails", defaults.SuperadminEmails)
 	v.SetDefault("accurate_provider", defaults.AccurateProvider)
@@ -165,6 +173,10 @@ func Load(envFiles ...string) (*Config, error) {
 	_ = v.BindEnv("csv_fallback_path", "CSV_FALLBACK_PATH")
 	_ = v.BindEnv("sync_bypass_work_hours_on_first_sync", "SYNC_BYPASS_WORK_HOURS_ON_FIRST_SYNC")
 	_ = v.BindEnv("google_client_id", "GOOGLE_CLIENT_ID")
+	_ = v.BindEnv("sheets_oauth_client_id", "SHEETS_OAUTH_CLIENT_ID")
+	_ = v.BindEnv("sheets_oauth_client_secret", "SHEETS_OAUTH_CLIENT_SECRET")
+	_ = v.BindEnv("sheets_oauth_redirect_url", "SHEETS_OAUTH_REDIRECT_URL")
+	_ = v.BindEnv("sheets_oauth_encryption_key", "SHEETS_OAUTH_ENCRYPTION_KEY")
 	_ = v.BindEnv("jwt_secret", "JWT_SECRET")
 	_ = v.BindEnv("superadmin_emails", "SUPERADMIN_EMAILS")
 	_ = v.BindEnv("accurate_provider", "ACCURATE_PROVIDER")
