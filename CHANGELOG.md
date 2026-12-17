@@ -1,3 +1,9 @@
+## [0.10.0-dev.3](https://github.com/awang-karisma/cim-warehouse-parser/compare/v0.10.0-dev.2...v0.10.0-dev.3) (2026-12-17)
+
+### Bug Fixes
+
+* **sheets:** explain an unconfigured connection instead of hiding it ([9d367a0](https://github.com/awang-karisma/cim-warehouse-parser/commit/9d367a02b651f9a67abeffae0bd43fa2186480e6))
+
 ## [0.10.0-dev.2](https://github.com/awang-karisma/cim-warehouse-parser/compare/v0.10.0-dev.1...v0.10.0-dev.2) (2026-12-17)
 
 ### Features
