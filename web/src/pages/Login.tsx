@@ -7,6 +7,7 @@ import { useAuth } from '~/auth';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/components/ui/card';
 import { IconPackage, IconAlertCircle } from '@tabler/icons-solidjs';
 import { Spinner } from '~/components/Spinner';
+import { AppVersion } from '~/components/AppVersion';
 
 declare global {
   interface Window {
@@ -152,10 +153,13 @@ export const Login: Component = () => {
             </p>
           </Show>
         </CardContent>
-        <div class="p-4 sm:p-6 pt-0 sm:pt-0 pb-4 sm:pb-6 flex items-center justify-center gap-3 text-xs text-muted-foreground">
-			<A href={ROUTES.privacy} class="underline hover:text-foreground transition-colors">{t('nav.privacyPolicy')}</A>
-			<span>·</span>
-			<A href={ROUTES.terms} class="underline hover:text-foreground transition-colors">{t('nav.termsOfService')}</A>
+        <div class="p-4 sm:p-6 pt-0 sm:pt-0 pb-4 sm:pb-6 flex flex-col items-center gap-2 text-xs text-muted-foreground">
+          <div class="flex items-center justify-center gap-3">
+            <A href={ROUTES.privacy} class="underline hover:text-foreground transition-colors">{t('nav.privacyPolicy')}</A>
+            <span>·</span>
+            <A href={ROUTES.terms} class="underline hover:text-foreground transition-colors">{t('nav.termsOfService')}</A>
+          </div>
+          <AppVersion class="text-[11px] opacity-75" />
         </div>
       </Card>
     </div>

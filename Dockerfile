@@ -23,7 +23,11 @@ ARG VITE_POSTHOG_HOST=""
 ENV VITE_POSTHOG_KEY=${VITE_POSTHOG_KEY} \
     VITE_POSTHOG_HOST=${VITE_POSTHOG_HOST}
 COPY web/ ./
-RUN pnpm run build
+# Build metadata shown in the UI (version label, commit, build date).
+ARG VERSION=dev
+ARG COMMIT=none
+ARG DATE=unknown
+RUN APP_VERSION="${VERSION}" APP_COMMIT="${COMMIT}" APP_BUILD_DATE="${DATE}" pnpm run build
 
 # Stage 2: Build Go Server
 FROM golang:1.27-alpine AS backend-builder

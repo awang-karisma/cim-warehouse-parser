@@ -42,6 +42,8 @@ import {
   useSidebar,
 } from '~/components/ui/sidebar';
 import { Button } from '~/components/ui/button';
+import { AppVersion } from '~/components/AppVersion';
+import { APP_COMMIT } from '~/lib/version';
 
 interface NavItem {
   href: WorkspaceRoute;
@@ -250,6 +252,12 @@ const SyncStatusFooter: Component = () => {
               <IconLoader2 class="size-3.5 animate-spin" />
             </Show>
           </Button>
+        </Show>
+      </div>
+      <div class="flex items-center gap-1.5 px-2 text-[10px] text-muted-foreground group-data-[collapsible=icon]:hidden">
+        <AppVersion class="opacity-75" />
+        <Show when={APP_COMMIT}>
+          <span class="font-mono opacity-60">{APP_COMMIT}</span>
         </Show>
       </div>
     </SidebarFooter>

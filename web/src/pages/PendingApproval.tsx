@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '~/com
 import { Button } from '~/components/ui/button';
 import { Avatar, AvatarImage, AvatarFallback } from '~/components/ui/avatar';
 import { IconClock, IconLogout } from '@tabler/icons-solidjs';
+import { AppVersion } from '~/components/AppVersion';
 
 export const PendingApproval: Component = () => {
   const { t } = useI18n();
@@ -63,6 +64,9 @@ export const PendingApproval: Component = () => {
             </Button>
           </div>
         </CardContent>
+        <div class="pb-4 sm:pb-6 flex justify-center text-xs text-muted-foreground">
+          <AppVersion class="text-[11px] opacity-75" />
+        </div>
       </Card>
     </div>
   );

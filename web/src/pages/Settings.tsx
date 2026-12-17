@@ -59,8 +59,9 @@ import { Badge as UiBadge } from '~/components/ui/badge';
 import { TableSkeleton } from '~/components/TableSkeleton';
 import { AccurateSettings } from '~/components/AccurateSettings';
 import { SheetsConnectionSettings } from '~/components/SheetsConnectionSettings';
+import { BUILD_DATE_FORMAT, formatVersionLabel, parseBuildDate, shortCommit } from '~/lib/version';
 export const Settings: Component = () => {
-  const { t, locale, setLocale } = useI18n();
+  const { t, locale, setLocale, formatDate } = useI18n();
   const { colorMode, setColorMode } = useColorMode();
   const auth = useAuth();
   const [system] = createResource(() => auth.can('system:read'), getSystemInfo);
@@ -331,7 +332,26 @@ export const Settings: Component = () => {
               <div class="flex justify-between items-center text-sm py-1">
                 <span class="text-xs text-muted-foreground">{t('settings.appVersion')}</span>
                 <Show when={!system.loading} fallback={<Skeleton class="h-5 w-20" />}>
-                  <span class="font-semibold">{system()?.version || '-'}</span>
+                  <span class="font-semibold">{system()?.version ? formatVersionLabel(system()!.version) : '-'}</span>
+                </Show>
+              </div>
+              <Separator />
+              <div class="flex justify-between items-center text-sm py-1">
+                <span class="text-xs text-muted-foreground">{t('settings.buildCommit')}</span>
+                <Show when={!system.loading} fallback={<Skeleton class="h-5 w-16" />}>
+                  <span class="font-mono text-xs font-semibold">{shortCommit(system()?.commit) || '-'}</span>
+                </Show>
+              </div>
+              <Separator />
+              <div class="flex justify-between items-center text-sm py-1">
+                <span class="text-xs text-muted-foreground">{t('settings.buildDate')}</span>
+                <Show when={!system.loading} fallback={<Skeleton class="h-5 w-28" />}>
+                  <span class="font-semibold">
+                    {(() => {
+                      const built = parseBuildDate(system()?.build_date);
+                      return built ? formatDate(built, BUILD_DATE_FORMAT) : '-';
+                    })()}
+                  </span>
                 </Show>
               </div>
               <Separator />

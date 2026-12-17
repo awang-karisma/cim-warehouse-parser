@@ -238,6 +238,10 @@ export interface DatabaseStatus {
 
 export interface SystemResponse {
   version: string;
+  /** Git commit the server was built from; `none` when unknown. */
+  commit: string;
+  /** ISO-8601 server build time; `unknown` when not set. */
+  build_date: string;
   go_version: string;
   uptime_seconds: number;
   port: string;

@@ -1081,6 +1081,8 @@ export const dict: RawDictionary = {
     themeCardDesc: "Pilih mode terang, gelap, atau sistem",
     serverInfo: "Informasi Server Runtime",
     appVersion: "Versi Aplikasi",
+    buildCommit: "Commit Build",
+    buildDate: "Tanggal Build",
     goRuntime: "Versi Go Runtime",
     httpPort: "Port Server HTTP",
     dbPath: "Target Database",
@@ -1377,6 +1379,14 @@ export const dict: RawDictionary = {
       access: "Persetujuan akun, penetapan peran, dan pengelolaan hak akses.",
       other: "Izin tambahan yang terdaftar di server.",
     },
+  },
+  version: {
+    label: "Versi {{version}}",
+    buildMode: "Build",
+    modeProduction: "Produksi",
+    modeDevelopment: "Pengembangan",
+    commit: "Commit",
+    built: "Dibuat",
   },
   login: {
     signIn: "Masuk",
