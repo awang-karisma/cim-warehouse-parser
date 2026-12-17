@@ -218,6 +218,8 @@ type ConfigOutput struct {
 // System
 type SystemResponse struct {
 	Version       string                       `json:"version"`
+	Commit        string                       `json:"commit"`
+	BuildDate     string                       `json:"build_date"`
 	GoVersion     string                       `json:"go_version"`
 	UptimeSeconds int64                        `json:"uptime_seconds"`
 	Port          string                       `json:"port"`
@@ -951,6 +953,8 @@ func (s *Server) handleSystem(ctx context.Context, input *struct{}) (*SystemOutp
 
 	resp := SystemResponse{
 		Version:       version.Version,
+		Commit:        version.Commit,
+		BuildDate:     version.Date,
 		GoVersion:     runtime.Version(),
 		UptimeSeconds: uptime,
 		Port:          port,

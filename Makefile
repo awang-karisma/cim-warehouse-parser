@@ -27,7 +27,7 @@ server:
 build: server
 
 web-build:
-	cd web && pnpm install && pnpm run build
+	cd web && pnpm install && APP_VERSION=$(VERSION) APP_COMMIT=$(COMMIT) APP_BUILD_DATE=$(DATE) pnpm run build
 
 embed: web-build
 	rm -rf cmd/warehouse-server/dist && mkdir -p cmd/warehouse-server/dist && cp -r web/dist/* cmd/warehouse-server/dist/

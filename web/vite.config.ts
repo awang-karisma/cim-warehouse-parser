@@ -2,8 +2,10 @@ import path from 'node:path';
 import { defineConfig } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
 import tailwindcss from '@tailwindcss/vite';
+import { buildInfoDefines } from './scripts/build-info.mjs';
 
 export default defineConfig({
+  define: buildInfoDefines(),
   plugins: [tailwindcss(), solidPlugin()],
   resolve: {
     alias: {

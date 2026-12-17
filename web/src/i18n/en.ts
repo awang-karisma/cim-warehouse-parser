@@ -1083,6 +1083,8 @@ export const dict = {
     themeCardDesc: "Select light, dark, or system mode",
     serverInfo: "Server Runtime Information",
     appVersion: "Application Version",
+    buildCommit: "Build Commit",
+    buildDate: "Build Date",
     goRuntime: "Go Runtime Version",
     httpPort: "HTTP Server Port",
     dbPath: "Database Target",
@@ -1379,6 +1381,14 @@ export const dict = {
       access: "Account approvals, role assignments, and capability management.",
       other: "Additional permissions registered by the server.",
     },
+  },
+  version: {
+    label: "Version {{version}}",
+    buildMode: "Build",
+    modeProduction: "Production",
+    modeDevelopment: "Development",
+    commit: "Commit",
+    built: "Built",
   },
   login: {
     signIn: "Sign In",
