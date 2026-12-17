@@ -40,7 +40,9 @@ type Config struct {
 	AccurateSession  *session.Manager
 	AccurateRegistry *adapter.Registry
 	SheetsConnection *sheetsconnection.Connection
-	TileCache        *tilecache.Cache
+	// SheetsFallback names where sync reads orders when SheetsConnection is nil (a SheetsFallback* value).
+	SheetsFallback string
+	TileCache      *tilecache.Cache
 }
 
 // Server wraps the Fiber v3 HTTP application and Huma v2 API.
@@ -54,6 +56,7 @@ type Server struct {
 	accurateSession  *session.Manager
 	accurateRegistry *adapter.Registry
 	sheetsConnection *sheetsconnection.Connection
+	sheetsFallback   string
 	tileCache        *tilecache.Cache
 	startTime        time.Time
 	policyRoutes     map[string]struct{}
@@ -102,6 +105,7 @@ func New(cfg Config) *Server {
 		accurateSession:  cfg.AccurateSession,
 		accurateRegistry: cfg.AccurateRegistry,
 		sheetsConnection: cfg.SheetsConnection,
+		sheetsFallback:   cfg.SheetsFallback,
 		tileCache:        tc,
 		policyRoutes:     make(map[string]struct{}),
 	}

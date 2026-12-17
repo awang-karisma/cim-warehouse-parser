@@ -1,5 +1,5 @@
 import { IconAlertTriangle, IconCircleCheck, IconExternalLink, IconLoader2 } from '@tabler/icons-solidjs';
-import { createEffect, createResource, createSignal, on, onCleanup, onMount, Show, type Component } from 'solid-js';
+import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show, type Component } from 'solid-js';
 import {
   checkSheetsSpreadsheet, completeSheetsConnection, disconnectSheetsConnection, getSheetsConnection, getSheetsPickerSession, saveSheetsSpreadsheet,
   startSheetsConnection, type SheetsAttempt, type SheetsConnectResult, type SpreadsheetVerdict, type SpreadsheetVerification,
@@ -234,13 +234,31 @@ export const SheetsConnectionSettings: Component = () => {
     </div>
   );
 
+  // The server has no OAuth client configured: say so, name what to set, and where sync reads from meanwhile.
+  const DisabledNotice = () => (
+    <Alert>
+      <IconAlertTriangle class="size-4" />
+      <AlertDescription class="space-y-2">
+        <p class="font-medium text-foreground">{t('settings.sheetsConnection.disabled.title')}</p>
+        <p>{t('settings.sheetsConnection.disabled.explain')}</p>
+        <Show when={status()?.missing?.length}>
+          <ul class="flex flex-wrap gap-1.5">
+            <For each={status()?.missing}>{(name) => <li><code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{name}</code></li>}</For>
+          </ul>
+        </Show>
+        <p>{t(`settings.sheetsConnection.disabled.fallback.${status()?.fallback ?? 'csv'}`)}</p>
+        <p class="text-xs">{t('settings.sheetsConnection.disabled.restart')}</p>
+      </AlertDescription>
+    </Alert>
+  );
+
   return (
-    <Show when={status.loading || status.error || status()?.state !== 'disabled'}>
-      <Card>
+    <Card>
         <CardHeader><CardTitle class="text-base font-semibold">{t('settings.sheetsConnection.title')}</CardTitle><CardDescription>{t('settings.sheetsConnection.description')}</CardDescription></CardHeader>
         <CardContent class="space-y-4">
           <Show when={!status.loading} fallback={<div aria-label={t('settings.sheetsConnection.loading')}><Skeleton class="h-5 w-40" /></div>}>
             <Show when={!status.error} fallback={<Alert variant="destructive"><AlertDescription>{t('settings.sheetsConnection.loadFailed')} <Button variant="outline" size="sm" onClick={() => void refetch()}>{t('settings.sheetsConnection.retry')}</Button></AlertDescription></Alert>}>
+            <Show when={status()?.state !== 'disabled'} fallback={<DisabledNotice />}>
               <p class="text-sm text-muted-foreground">{connected() ? t('settings.sheetsConnection.connected') : status()?.state === 'reconnect_required' ? t('settings.sheetsConnection.reconnectRequired') : t('settings.sheetsConnection.notConnected')}</p>
 
               <div class="space-y-2">
@@ -297,13 +315,13 @@ export const SheetsConnectionSettings: Component = () => {
               <Show when={message()}><p role="status" class="text-sm">{message()}</p></Show>
               <Show when={failed()}><p role="alert" class="text-sm text-destructive">{t('settings.sheetsConnection.actionFailed')}</p></Show>
             </Show>
+            </Show>
           </Show>
         </CardContent>
         <AlertDialog open={confirming()} onOpenChange={setConfirming}><AlertDialogContent>
           <AlertDialogTitle>{t('settings.sheetsConnection.disconnect')}</AlertDialogTitle><AlertDialogDescription>{t('settings.sheetsConnection.confirm')}</AlertDialogDescription>
           <div class="mt-4 flex flex-wrap justify-end gap-2"><Button variant="outline" disabled={busy()} onClick={() => setConfirming(false)}>{t('common.cancel')}</Button><Button variant="destructive" disabled={busy()} onClick={() => void disconnect()}>{t('settings.sheetsConnection.disconnect')}</Button></div>
         </AlertDialogContent></AlertDialog>
-      </Card>
-    </Show>
+    </Card>
   );
 };

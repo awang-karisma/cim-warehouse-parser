@@ -246,7 +246,14 @@ export async function downloadFile(path: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 export type SheetsConnectionState = 'disabled' | 'not_connected' | 'connected' | 'reconnect_required';
-export type SheetsConnectionStatus = { state: SheetsConnectionState; spreadsheet_id?: string; spreadsheet_is_default?: boolean; file_access?: boolean };
+/** Where sync reads orders while the Settings connection is disabled. */
+export type SheetsFallback = 'service_account' | 'api_key' | 'csv';
+export type SheetsConnectionStatus = {
+  state: SheetsConnectionState; spreadsheet_id?: string; spreadsheet_is_default?: boolean; file_access?: boolean;
+  /** When disabled: the environment variables still to set (names only). */
+  missing?: string[];
+  fallback?: SheetsFallback;
+};
 export const getSheetsConnection = () => apiFetch<SheetsConnectionStatus>('/api/v1/sheets-connection');
 // Google's popup code flow: the custom header forces a CORS preflight, which the server pairs with an origin check.
 const SHEETS_HEADERS = { 'Content-Type': 'application/json', 'X-Requested-With': 'XmlHttpRequest' };
