@@ -380,22 +380,6 @@ make embed
 ./bin/warehouse-server
 ```
 
-### 4. Standalone CLI Parser Tool
-
-Parse spreadsheet data directly to standard output or JSON files without running the server daemon:
-
-```bash
-# Parse local CSV
-go run ./cmd/warehouse-parser -csv testdata/orders_sample.csv
-
-# Parse Google Sheet with API Key and output JSON orders
-go run ./cmd/warehouse-parser \
-  -api-key "AIzaSy..." \
-  -sheet-id "<SHEET_ID>" \
-  -sheet-name "PESANAN" \
-  -format json-orders
-```
-
 ---
 
 ## API & Permission Reference

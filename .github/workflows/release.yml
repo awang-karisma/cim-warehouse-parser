@@ -112,9 +112,6 @@ jobs:
           # 2. Standalone server binary (backend only)
           CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH go build -ldflags "$LDFLAGS" -o "warehouse-server-$OS-$ARCH-standalone$EXT" ./cmd/warehouse-server
 
-          # 3. CLI parser binary
-          CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH go build -ldflags "$LDFLAGS" -o "warehouse-parser-$OS-$ARCH$EXT" ./cmd/warehouse-parser
-
       - name: Upload binaries artifact
         uses: actions/upload-artifact@v4
         with:
@@ -122,7 +119,6 @@ jobs:
           path: |
             warehouse-server-${{ matrix.os }}-${{ matrix.arch }}-bundled*
             warehouse-server-${{ matrix.os }}-${{ matrix.arch }}-standalone*
-            warehouse-parser-${{ matrix.os }}-${{ matrix.arch }}*
 
   docker:
     name: Build & Push Docker Images
