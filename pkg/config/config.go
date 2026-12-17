@@ -42,8 +42,8 @@ type Config struct {
 	GoogleClientID                 string        `mapstructure:"google_client_id" json:"google_client_id"`
 	SheetsOAuthClientID            string        `mapstructure:"sheets_oauth_client_id" json:"-"`
 	SheetsOAuthClientSecret        string        `mapstructure:"sheets_oauth_client_secret" json:"-"`
-	SheetsOAuthRedirectURL         string        `mapstructure:"sheets_oauth_redirect_url" json:"-"`
 	SheetsOAuthEncryptionKey       string        `mapstructure:"sheets_oauth_encryption_key" json:"-"`
+	SheetsPickerAPIKey             string        `mapstructure:"sheets_picker_api_key" json:"-"`
 	JWTSecret                      string        `mapstructure:"jwt_secret" json:"jwt_secret"`
 	SuperadminEmails               string        `mapstructure:"superadmin_emails" json:"superadmin_emails"`
 	AccurateProvider               string        `mapstructure:"accurate_provider" json:"accurate_provider"`
@@ -136,8 +136,8 @@ func Load(envFiles ...string) (*Config, error) {
 	v.SetDefault("google_client_id", defaults.GoogleClientID)
 	v.SetDefault("sheets_oauth_client_id", defaults.SheetsOAuthClientID)
 	v.SetDefault("sheets_oauth_client_secret", defaults.SheetsOAuthClientSecret)
-	v.SetDefault("sheets_oauth_redirect_url", defaults.SheetsOAuthRedirectURL)
 	v.SetDefault("sheets_oauth_encryption_key", defaults.SheetsOAuthEncryptionKey)
+	v.SetDefault("sheets_picker_api_key", defaults.SheetsPickerAPIKey)
 	v.SetDefault("jwt_secret", defaults.JWTSecret)
 	v.SetDefault("superadmin_emails", defaults.SuperadminEmails)
 	v.SetDefault("accurate_provider", defaults.AccurateProvider)
@@ -175,8 +175,8 @@ func Load(envFiles ...string) (*Config, error) {
 	_ = v.BindEnv("google_client_id", "GOOGLE_CLIENT_ID")
 	_ = v.BindEnv("sheets_oauth_client_id", "SHEETS_OAUTH_CLIENT_ID")
 	_ = v.BindEnv("sheets_oauth_client_secret", "SHEETS_OAUTH_CLIENT_SECRET")
-	_ = v.BindEnv("sheets_oauth_redirect_url", "SHEETS_OAUTH_REDIRECT_URL")
 	_ = v.BindEnv("sheets_oauth_encryption_key", "SHEETS_OAUTH_ENCRYPTION_KEY")
+	_ = v.BindEnv("sheets_picker_api_key", "SHEETS_PICKER_API_KEY")
 	_ = v.BindEnv("jwt_secret", "JWT_SECRET")
 	_ = v.BindEnv("superadmin_emails", "SUPERADMIN_EMAILS")
 	_ = v.BindEnv("accurate_provider", "ACCURATE_PROVIDER")

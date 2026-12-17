@@ -2,14 +2,10 @@ package api_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -37,19 +33,22 @@ func TestSheetsConnectionFlow(t *testing.T) {
 	defer store.Close()
 	grantDefaultUser(t, store, model.PermSheetsConnectionConfigure, model.PermSyncTrigger, model.PermItemRead, model.PermPurchaseOrderRead)
 	cookie := fixtureIdentity(t, store, "operator@example.test", 2)
-	var challenge string
+	var revoked atomic.Int32
 	var exchanges, refreshes atomic.Int32
 	var invalidGrant atomic.Bool
 	var blankHeaders atomic.Bool
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/revoke" {
+			revoked.Add(1)
+			return
+		}
 		if r.URL.Path == "/token" {
 			_ = r.ParseForm()
 			if r.Form.Get("grant_type") == "authorization_code" {
 				exchanges.Add(1)
-				sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
-				if base64.RawURLEncoding.EncodeToString(sum[:]) != challenge {
-					http.Error(w, "invalid verifier", 400)
+				if r.Form.Get("redirect_uri") != "http://localhost" || r.Form.Get("code_verifier") != "" {
+					http.Error(w, "popup codes are exchanged with the page origin", 400)
 					return
 				}
 				fmt.Fprint(w, `{"access_token":"access","refresh_token":"fixture-refresh-secret","token_type":"Bearer","expires_in":3600}`)
@@ -87,7 +86,7 @@ func TestSheetsConnectionFlow(t *testing.T) {
 		fmt.Fprint(w, `{"spreadsheetId":"private-fixture-sheet","sheets":[{"properties":{"title":"PESANAN"}},{"properties":{"title":"PERMINTAAN PEMBELIAN"}}]}`)
 	}))
 	defer fake.Close()
-	cfg := sheetsconnection.Config{OAuth: oauth2.Config{ClientID: "client", ClientSecret: "secret", RedirectURL: "http://localhost:3000/api/v1/sheets-connection/callback", Endpoint: oauth2.Endpoint{AuthURL: fake.URL + "/auth", TokenURL: fake.URL + "/token"}}, SpreadsheetID: "private-fixture-sheet"}
+	cfg := sheetsconnection.Config{OAuth: oauth2.Config{ClientID: "client", ClientSecret: "secret", Endpoint: oauth2.Endpoint{AuthURL: fake.URL + "/auth", TokenURL: fake.URL + "/token"}}, SpreadsheetID: "private-fixture-sheet", RevokeURL: fake.URL + "/revoke"}
 	manager, err := sheetsconnection.New(ctx, cfg, store, option.WithEndpoint(fake.URL+"/"))
 	if err != nil {
 		t.Fatal(err)
@@ -103,39 +102,14 @@ func TestSheetsConnectionFlow(t *testing.T) {
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); w.Start(workerCtx) }()
-	req, _ := http.NewRequest("POST", "/api/v1/sheets-connection/start", nil)
-	req.Header.Set("Origin", "http://localhost:3000")
-	req.AddCookie(&http.Cookie{Name: "warehouse_session", Value: cookie})
-	res, err := srv.App().Test(req)
-	if err != nil {
-		t.Fatal(err)
+	code, data := sheetsRequest(t, srv, "POST", "/api/v1/sheets-connection/start", cookie, "")
+	var started sheetsconnection.Attempt
+	if code != 200 || json.Unmarshal(data, &started) != nil {
+		t.Fatalf("start: %d %s", code, data)
 	}
-	data, _ := io.ReadAll(res.Body)
-	_ = res.Body.Close()
-	if res.StatusCode != 200 {
-		t.Fatalf("start: %d %s", res.StatusCode, data)
-	}
-	var started struct {
-		AuthorizationURL string `json:"authorization_url"`
-	}
-	if err = json.Unmarshal(data, &started); err != nil {
-		t.Fatal(err)
-	}
-	authURL, err := url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	challenge = authURL.Query().Get("code_challenge")
-	callback := "/api/v1/sheets-connection/callback?state=" + url.QueryEscape(authURL.Query().Get("state")) + "&code=test"
-	req, _ = http.NewRequest("GET", callback, nil)
-	req.AddCookie(&http.Cookie{Name: "warehouse_session", Value: cookie})
-	res, err = srv.App().Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = res.Body.Close()
-	if res.StatusCode != 303 || res.Header.Get("Location") != "/settings?sheets_connection=connected" {
-		t.Fatalf("callback: %d %s", res.StatusCode, res.Header.Get("Location"))
+	completion := `{"state":"` + started.State + `","code":"test"}`
+	if code, data = sheetsRequest(t, srv, "POST", "/api/v1/sheets-connection/complete", cookie, completion); code != 200 || !strings.Contains(string(data), `"connected"`) {
+		t.Fatalf("complete: %d %s", code, data)
 	}
 	for {
 		select {
@@ -172,37 +146,15 @@ synced:
 	if err != nil || strings.Contains(raw, "fixture-refresh-secret") || raw == "" {
 		t.Fatalf("invalid encrypted grant: %v", err)
 	}
-	requestRBAC(t, srv, "GET", callback, cookie, "", 303)
+	if code, data = sheetsRequest(t, srv, "POST", "/api/v1/sheets-connection/complete", cookie, completion); code != 200 || !strings.Contains(string(data), "invalid_attempt") {
+		t.Fatalf("replay: %d %s", code, data)
+	}
 	if exchanges.Load() != 1 {
 		t.Fatal("replay reached Google")
 	}
 	blankHeaders.Store(true)
-	req, _ = http.NewRequest("POST", "/api/v1/sheets-connection/start", nil)
-	req.Header.Set("Origin", "http://localhost:3000")
-	req.AddCookie(&http.Cookie{Name: "warehouse_session", Value: cookie})
-	res, err = srv.App().Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = json.NewDecoder(res.Body).Decode(&started); err != nil {
-		t.Fatal(err)
-	}
-	_ = res.Body.Close()
-	authURL, err = url.Parse(started.AuthorizationURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	challenge = authURL.Query().Get("code_challenge")
-	reconnect := "/api/v1/sheets-connection/callback?state=" + url.QueryEscape(authURL.Query().Get("state")) + "&code=test"
-	req, _ = http.NewRequest("GET", reconnect, nil)
-	req.AddCookie(&http.Cookie{Name: "warehouse_session", Value: cookie})
-	res, err = srv.App().Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = res.Body.Close()
-	if res.Header.Get("Location") != "/settings?sheets_connection=sheet_unavailable" {
-		t.Fatalf("blank header result: %s", res.Header.Get("Location"))
+	if result := sheetsConsent(t, srv, cookie, ""); result != "sheet_unavailable" {
+		t.Fatalf("blank header result: %s", result)
 	}
 	after, err := store.ReadSheetsOAuthGrant(ctx)
 	if err != nil || after != raw {
@@ -263,16 +215,11 @@ synced:
 		t.Fatalf("PO after invalid grant: %+v %v", po, err)
 	}
 	srv = api.New(api.Config{Store: store, Worker: w, AppConfig: fixtureConfig(), SheetsConnection: manager})
-	req, _ = http.NewRequest("DELETE", "/api/v1/sheets-connection", nil)
-	req.Header.Set("Origin", "http://localhost:3000")
-	req.AddCookie(&http.Cookie{Name: "warehouse_session", Value: cookie})
-	res, err = srv.App().Test(req)
-	if err != nil {
-		t.Fatal(err)
+	if code, _ = sheetsRequest(t, srv, "DELETE", "/api/v1/sheets-connection", cookie, ""); code != 204 {
+		t.Fatalf("disconnect: %d", code)
 	}
-	_ = res.Body.Close()
-	if res.StatusCode != 204 {
-		t.Fatalf("disconnect: %d", res.StatusCode)
+	if revoked.Load() != 1 {
+		t.Fatalf("disconnect revoked %d times", revoked.Load())
 	}
 	if err = w.RunOnce(ctx, true); err == nil || !strings.Contains(err.Error(), "not connected") {
 		t.Fatalf("disconnected sync: %v", err)

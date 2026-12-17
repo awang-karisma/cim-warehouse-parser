@@ -106,13 +106,6 @@ func New(cfg Config) *Server {
 		policyRoutes:     make(map[string]struct{}),
 	}
 	// Middlewares
-	app.Use(func(c fiber.Ctx) error {
-		if c.Path() == "/api/v1/sheets-connection/callback" {
-			c.Set("Cache-Control", "no-store")
-			c.Set("Referrer-Policy", "no-referrer")
-		}
-		return c.Next()
-	})
 	app.Use(s.telemetryMiddleware)
 	app.Use(recover.New(recover.Config{
 		EnableStackTrace: true,
@@ -159,7 +152,10 @@ func New(cfg Config) *Server {
 	s.registerRaw(http.MethodGet, "/api/v1/sheets-connection", allOf(model.PermSheetsConnectionConfigure), s.handleSheetsStatus)
 	s.registerRaw(http.MethodPost, "/api/v1/sheets-connection/start", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsStart)
 	s.registerRaw(http.MethodDelete, "/api/v1/sheets-connection", allOf(model.PermSheetsConnectionConfigure), s.handleSheetsDisconnect)
-	s.registerRaw(http.MethodGet, "/api/v1/sheets-connection/callback", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsCallback)
+	s.registerRaw(http.MethodPost, "/api/v1/sheets-connection/spreadsheet/check", allOf(model.PermSheetsConnectionConfigure), s.handleSheetsSpreadsheetCheck)
+	s.registerRaw(http.MethodPut, "/api/v1/sheets-connection/spreadsheet", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsSpreadsheetSave)
+	s.registerRaw(http.MethodPost, "/api/v1/sheets-connection/picker-session", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsPickerSession)
+	s.registerRaw(http.MethodPost, "/api/v1/sheets-connection/complete", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsComplete)
 	// Auth routes (raw Fiber routes)
 	s.registerRaw(http.MethodGet, "/auth/config", publicPolicy, s.handleAuthConfig)
 	s.registerRaw(http.MethodPost, "/auth/google/callback", publicPolicy, s.handleGoogleCallback)

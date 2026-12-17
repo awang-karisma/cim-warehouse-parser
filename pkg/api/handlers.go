@@ -890,13 +890,19 @@ func (s *Server) handleConfig(ctx context.Context, input *struct{}) (*ConfigOutp
 			invalidatedAt = ts.UTC().Format(time.RFC3339)
 		}
 	}
+	spreadsheetID := cfg.SpreadsheetID
+	if s.sheetsConnection != nil {
+		if id, err := s.sheetsConnection.SpreadsheetID(ctx); err == nil {
+			spreadsheetID = id
+		}
+	}
 	resp := ConfigResponse{
 		SyncInterval:             cfg.SyncInterval.String(),
 		WorkHoursStart:           cfg.WorkHoursStart,
 		WorkHoursEnd:             cfg.WorkHoursEnd,
 		Timezone:                 cfg.Timezone,
 		WorkDays:                 []string{string(model.WeekdayMonday), string(model.WeekdayTuesday), string(model.WeekdayWednesday), string(model.WeekdayThursday), string(model.WeekdayFriday), string(model.WeekdaySaturday)},
-		SpreadsheetID:            cfg.SpreadsheetID,
+		SpreadsheetID:            spreadsheetID,
 		MapTileCacheDir:          cfg.MapTileCacheDir,
 		MapTileCacheTTL:          cfg.MapTileCacheTTL.String(),
 		MapTileCacheMaxSizeMB:    cfg.MapTileCacheMaxSizeMB,

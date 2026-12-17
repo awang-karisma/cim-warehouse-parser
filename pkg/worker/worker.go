@@ -75,6 +75,28 @@ func (f *SheetsFetcher) WithPOSheetName(poSheetName string) *SheetsFetcher {
 	return f
 }
 
+// WorkbookFetcher serves order and purchase order items from one downloaded Excel workbook,
+// so both fetches of a sync run read the same file version.
+type WorkbookFetcher struct {
+	workbook               *parser.Workbook
+	sheetName, poSheetName string
+}
+
+// NewWorkbookFetcher creates a Fetcher over an already downloaded workbook.
+func NewWorkbookFetcher(workbook *parser.Workbook, sheetName, poSheetName string) *WorkbookFetcher {
+	return &WorkbookFetcher{workbook: workbook, sheetName: sheetName, poSheetName: poSheetName}
+}
+
+// Fetch normalizes the workbook's order tab.
+func (f *WorkbookFetcher) Fetch(ctx context.Context, aliases map[string]model.CustomerAlias) ([]model.NormalizedItem, []model.Order, error) {
+	return parser.ParseWorkbookOrders(f.workbook, f.sheetName, aliases)
+}
+
+// FetchPurchaseOrders normalizes the workbook's purchase order tab.
+func (f *WorkbookFetcher) FetchPurchaseOrders(ctx context.Context, aliases map[string]string) ([]model.PurchaseOrderItem, error) {
+	return parser.ParseWorkbookPurchaseOrders(f.workbook, f.poSheetName, aliases)
+}
+
 // FetcherFunc is an adapter to allow the use of ordinary functions as Fetchers.
 type FetcherFunc func(ctx context.Context, aliases map[string]model.CustomerAlias) ([]model.NormalizedItem, []model.Order, error)
 
