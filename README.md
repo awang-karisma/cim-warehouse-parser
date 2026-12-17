@@ -341,6 +341,15 @@ docker run -d \
   ghcr.io/awang-karisma/warehouse-parser:latest-standalone
 ```
 
+| Tag | Bundled image | Standalone image | Moves on |
+| :--- | :--- | :--- | :--- |
+| Exact release | `X.Y.Z` | `X.Y.Z-standalone` | Never (immutable) |
+| Stable minor line | `X.Y` | `X.Y-standalone` | Every stable release on `main` |
+| Latest stable | `latest` | `latest-standalone` | Every stable release on `main` |
+| Latest prerelease | `dev` | `dev-standalone` | Every prerelease on `dev` (`linux/amd64` only) |
+
+Pin `X.Y.Z` (or `X.Y`) in production so a restart never pulls an unreviewed upgrade.
+
 ### 3. Local Development Setup
 
 #### Prerequisites
@@ -379,6 +388,26 @@ make embed
 # Run the single binary
 ./bin/warehouse-server
 ```
+
+---
+
+## Releases
+
+Versions follow [Semantic Versioning](https://semver.org/) and are computed from [Conventional Commits](https://www.conventionalcommits.org/) by [semantic-release](https://semantic-release.gitbook.io/) ([`release.config.mjs`](release.config.mjs)). The release tooling has its own root `package.json`; the application frontend stays in `web/`.
+
+### Publish a release
+
+Push to `dev`. The [workflow](.github/workflows/release.yml) runs Go vet and tests plus the frontend typecheck and build, plans a prerelease (`X.Y.Z-dev.N`), builds both Docker images by digest, and only then tags them (`X.Y.Z[-standalone]`, `dev[-standalone]`), commits `CHANGELOG.md`, tags `vX.Y.Z-dev.N` and publishes a GitHub prerelease. It keeps one open `dev` → `main` pull request listing pending commits. Merge it with **Create a merge commit** (not squash or rebase) to publish the stable release, which also moves `X.Y` and `latest` and fast-forwards the stable tag back into `dev`. Run `git pull --ff-only` on `dev` before starting more work.
+
+Release rules: `!` or `BREAKING CHANGE:` → major; `feat` → minor; `fix`, `perf`, `revert` and `chore(deps)` → patch. Other commits (`docs`, `ci`, `refactor`, `test`, `chore`) do not release, build images or move tags on their own. A manual **Run workflow** with no releasable commits builds images tagged only `0.0.0-build.g<sha>[-standalone]`. Pull request runs only verify. Local builds report version `dev`; CI injects the release version, commit and build date into the binary (shown in **Settings** and `GET /api/v1/system`).
+
+### One-time repository setup
+
+1. Keep both `dev` and `main`. Enable **Allow merge commits** and disable **Automatically delete head branches**.
+2. For protected branches or required checks, add the Actions secret `REPOSITORY_PUSH_ACCESS`: a fine-grained token limited to this repository with **Contents** and **Pull requests** read/write (plus **Workflows** write if a backmerge carries workflow changes), allowed to push release commits to both branches and create `v*` tags. Without it the built-in `GITHUB_TOKEN` works on unprotected branches once **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** is enabled; its pushes do not start new workflow runs.
+3. Give this repository's Actions write access to its GHCR package.
+
+Releases continue from the existing `v0.9.0` tag; no baseline tag is needed.
 
 ---
 
