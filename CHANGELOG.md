@@ -1,3 +1,13 @@
+## [0.10.0-dev.2](https://github.com/awang-karisma/cim-warehouse-parser/compare/v0.10.0-dev.1...v0.10.0-dev.2) (2026-12-17)
+
+### Features
+
+* **sheets:** choose synced spreadsheet and read Excel files from Drive ([4ad1e4f](https://github.com/awang-karisma/cim-warehouse-parser/commit/4ad1e4f042fa97bd34df3021480acdb4e4d14011))
+
+### Bug Fixes
+
+* **dev:** stop make dev from orphaning the server on Ctrl+C ([b2504f8](https://github.com/awang-karisma/cim-warehouse-parser/commit/b2504f8b59f34db6435166c154e1316f392741f0))
+
 ## [0.10.0-dev.1](https://github.com/awang-karisma/cim-warehouse-parser/compare/v0.9.0...v0.10.0-dev.1) (2026-12-17)
 
 ### Features
