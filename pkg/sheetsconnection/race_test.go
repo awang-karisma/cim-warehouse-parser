@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,8 +31,13 @@ func TestConsentDisconnectWinsBlockedValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
+	var revoked atomic.Int32
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/revoke" {
+			revoked.Add(1)
+			return
+		}
 		if r.URL.Path == "/token" {
 			fmt.Fprint(w, `{"access_token":"access","refresh_token":"refresh","token_type":"Bearer"}`)
 			return
@@ -46,20 +51,23 @@ func TestConsentDisconnectWinsBlockedValidation(t *testing.T) {
 		fmt.Fprint(w, `{"sheets":[{"properties":{"title":"PESANAN"}}]}`)
 	}))
 	defer fake.Close()
-	cfg := Config{OAuth: oauth2.Config{ClientID: "client", RedirectURL: "http://localhost/api/v1/sheets-connection/callback", Endpoint: oauth2.Endpoint{AuthURL: fake.URL + "/auth", TokenURL: fake.URL + "/token"}}, SpreadsheetID: "test"}
+	cfg := Config{OAuth: oauth2.Config{ClientID: "client", Endpoint: oauth2.Endpoint{AuthURL: fake.URL + "/auth", TokenURL: fake.URL + "/token"}}, SpreadsheetID: "test", RevokeURL: fake.URL + "/revoke"}
 	manager, err := New(ctx, cfg, store, option.WithEndpoint(fake.URL+"/"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	op := Operator{Access: storage.AccessContext{Email: "operator@example.test", IsSuperadmin: func(string) bool { return true }}, ExpiresAt: time.Now().Add(time.Hour), SessionDigest: [32]byte{1}}
-	address, err := manager.Start(ctx, op)
+	started, err := manager.Start(ctx, op)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, _ := url.Parse(address)
 	result := make(chan Result, 1)
 	errs := make(chan error, 1)
-	go func() { r, e := manager.Complete(ctx, op, u.Query().Get("state"), "code", ""); result <- r; errs <- e }()
+	go func() {
+		r, e := manager.Complete(ctx, op, CompleteInput{State: started.State, Code: "code", RedirectURI: "http://localhost"})
+		result <- r
+		errs <- e
+	}()
 	select {
 	case <-entered:
 	case <-ctx.Done():
@@ -79,6 +87,9 @@ func TestConsentDisconnectWinsBlockedValidation(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	if revoked.Load() != 1 {
+		t.Fatalf("discarded refresh token revoked %d times", revoked.Load())
 	}
 	state, err := manager.Status(ctx)
 	if err != nil || state != NotConnected {

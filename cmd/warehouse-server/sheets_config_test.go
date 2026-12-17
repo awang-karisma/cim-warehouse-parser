@@ -15,7 +15,6 @@ func TestSheetsOAuthServerConfig(t *testing.T) {
 	base.GoogleClientID = "warehouse-client"
 	base.SheetsOAuthClientID = "sheets-client"
 	base.SheetsOAuthClientSecret = "sensitive-secret"
-	base.SheetsOAuthRedirectURL = "http://localhost:3000/api/v1/sheets-connection/callback"
 	base.SheetsOAuthEncryptionKey = strings.Repeat("ab", 32)
 	if _, enabled, err := sheetsOAuthConfig(&base); err != nil || !enabled {
 		t.Fatalf("valid config: enabled=%v err=%v", enabled, err)
@@ -25,10 +24,7 @@ func TestSheetsOAuthServerConfig(t *testing.T) {
 		modify func(*config.Config)
 	}{
 		{"missing secret", func(c *config.Config) { c.SheetsOAuthClientSecret = "" }},
-		{"nonloopback HTTP", func(c *config.Config) {
-			c.SheetsOAuthRedirectURL = "http://example.com/api/v1/sheets-connection/callback"
-		}},
-		{"wrong path", func(c *config.Config) { c.SheetsOAuthRedirectURL = "https://example.com/callback" }},
+		{"missing key", func(c *config.Config) { c.SheetsOAuthEncryptionKey = "" }},
 		{"invalid key", func(c *config.Config) { c.SheetsOAuthEncryptionKey = "sensitive-invalid-key" }},
 		{"invalid spreadsheet", func(c *config.Config) { c.SpreadsheetID = " fixture " }},
 	}

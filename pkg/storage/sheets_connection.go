@@ -11,11 +11,19 @@ import (
 
 const sheetsOAuthGrantKey = "sheets_oauth_grant"
 const sheetsOAuthAttemptKey = "sheets_oauth_attempt"
+const sheetsSpreadsheetKey = "sheets_spreadsheet_id"
 
-type SheetsOAuthRecords struct{ Grant, Attempt string }
+// SheetsOAuthRecords holds the shared Sheets connection settings. Spreadsheet
+// is the operator-selected spreadsheet ID; empty means the deployment default.
+type SheetsOAuthRecords struct{ Grant, Attempt, Spreadsheet string }
 
 func (s *Storage) ReadSheetsOAuthGrant(ctx context.Context) (string, error) {
 	return s.GetAppSetting(ctx, sheetsOAuthGrantKey)
+}
+
+// ReadSheetsSpreadsheetID returns the operator-selected spreadsheet ID, or "" for the deployment default.
+func (s *Storage) ReadSheetsSpreadsheetID(ctx context.Context) (string, error) {
+	return s.GetAppSetting(ctx, sheetsSpreadsheetKey)
 }
 
 func (s *Storage) EditSheetsOAuthRecords(ctx context.Context, access AccessContext, expiresAt time.Time, requireTrigger bool, edit func(SheetsOAuthRecords) (SheetsOAuthRecords, error)) error {
@@ -41,7 +49,7 @@ func (s *Storage) EditSheetsOAuthRecords(ctx context.Context, access AccessConte
 	for _, item := range []struct {
 		key    string
 		target *string
-	}{{sheetsOAuthGrantKey, &current.Grant}, {sheetsOAuthAttemptKey, &current.Attempt}} {
+	}{{sheetsOAuthGrantKey, &current.Grant}, {sheetsOAuthAttemptKey, &current.Attempt}, {sheetsSpreadsheetKey, &current.Spreadsheet}} {
 		err = tx.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, item.key).Scan(item.target)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -51,7 +59,7 @@ func (s *Storage) EditSheetsOAuthRecords(ctx context.Context, access AccessConte
 	if err != nil {
 		return err
 	}
-	for _, item := range []struct{ key, old, value string }{{sheetsOAuthGrantKey, current.Grant, next.Grant}, {sheetsOAuthAttemptKey, current.Attempt, next.Attempt}} {
+	for _, item := range []struct{ key, old, value string }{{sheetsOAuthGrantKey, current.Grant, next.Grant}, {sheetsOAuthAttemptKey, current.Attempt, next.Attempt}, {sheetsSpreadsheetKey, current.Spreadsheet, next.Spreadsheet}} {
 		if item.old == item.value {
 			continue
 		}

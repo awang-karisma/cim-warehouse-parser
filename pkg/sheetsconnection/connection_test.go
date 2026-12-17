@@ -24,7 +24,7 @@ func TestConsentAttemptIsolation(t *testing.T) {
 	if _, err := store.UpsertUser(ctx, "operator@example.test", "Operator", ""); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{OAuth: oauth2.Config{ClientID: "client", RedirectURL: "http://localhost/api/v1/sheets-connection/callback", Endpoint: oauth2.Endpoint{AuthURL: "https://example.test/auth"}}, SpreadsheetID: "fixture"}
+	cfg := Config{OAuth: oauth2.Config{ClientID: "client", Endpoint: oauth2.Endpoint{AuthURL: "https://example.test/auth"}}, SpreadsheetID: "fixture"}
 	c, err := New(ctx, cfg, store)
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestConsentAttemptIsolation(t *testing.T) {
 	if _, err := c.Start(ctx, op); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := c.Complete(ctx, op, "wrong", "code", ""); err != nil || got != InvalidAttempt {
+	if got, err := c.Complete(ctx, op, CompleteInput{State: "wrong", Code: "code"}); err != nil || got != InvalidAttempt {
 		t.Fatalf("wrong state: %s %v", got, err)
 	}
 	if state, err := c.Status(ctx); err != nil || state != NotConnected {

@@ -246,11 +246,37 @@ export async function downloadFile(path: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 export type SheetsConnectionState = 'disabled' | 'not_connected' | 'connected' | 'reconnect_required';
-export const getSheetsConnection = () => apiFetch<{ state: SheetsConnectionState }>('/api/v1/sheets-connection');
-export const startSheetsConnection = () => apiFetch<{ authorization_url: string }>('/api/v1/sheets-connection/start', { method: 'POST' });
+export type SheetsConnectionStatus = { state: SheetsConnectionState; spreadsheet_id?: string; spreadsheet_is_default?: boolean; file_access?: boolean };
+export const getSheetsConnection = () => apiFetch<SheetsConnectionStatus>('/api/v1/sheets-connection');
+// Google's popup code flow: the custom header forces a CORS preflight, which the server pairs with an origin check.
+const SHEETS_HEADERS = { 'Content-Type': 'application/json', 'X-Requested-With': 'XmlHttpRequest' };
+export type SheetsAttempt = { client_id: string; state: string; expires_at: string };
+/** Prepares a one-use popup consent bound to this session; fetch it before the click so the popup is not blocked. */
+export const startSheetsConnection = () => apiFetch<SheetsAttempt>('/api/v1/sheets-connection/start', { method: 'POST', headers: SHEETS_HEADERS });
+export type SheetsConnectResult = 'connected' | 'cancelled' | 'invalid_attempt' | 'sheet_unavailable' | 'authorization_failed'
+  | 'excel_file' | 'file_access_granted' | 'file_access_denied' | 'reauthorization_required';
+/**
+ * Completes the popup consent. A spreadsheet (URL or ID) is verified with the new authorization and saved only on success;
+ * `file_access` marks an incremental Drive per-file request, which never changes the spreadsheet.
+ */
+export const completeSheetsConnection = (body: { state: string; code?: string; error?: string; spreadsheet?: string; file_access?: boolean }) =>
+  apiFetch<{ result: SheetsConnectResult }>('/api/v1/sheets-connection/complete', { method: 'POST', headers: SHEETS_HEADERS, body: JSON.stringify(body) });
+export type SheetsPickerSession = { access_token: string; expires_at: string; app_id: string; developer_key?: string };
+/** Issues a short-lived token for Google's file picker (requires Drive file access). */
+export const getSheetsPickerSession = () => apiFetch<SheetsPickerSession>('/api/v1/sheets-connection/picker-session', { method: 'POST', headers: SHEETS_HEADERS });
+export type SpreadsheetVerdict = 'ok' | 'not_found' | 'access_denied' | 'unsupported_format' | 'excel_requires_access' | 'excel_requires_pick' | 'missing_tab' | 'empty_header' | 'unavailable' | 'not_connected' | 'reconnect_required';
+export type SpreadsheetVerification = { spreadsheet_id: string; title?: string; result: SpreadsheetVerdict };
+/** Verifies access to a spreadsheet with the saved Sheets grant without saving it. */
+export const checkSheetsSpreadsheet = (spreadsheet: string, signal?: AbortSignal) => apiFetch<SpreadsheetVerification>('/api/v1/sheets-connection/spreadsheet/check', {
+  method: 'POST', headers: SHEETS_HEADERS, body: JSON.stringify({ spreadsheet }), signal,
+});
+/** Re-verifies a spreadsheet and saves it as the sync source only when the result is `ok`. */
+export const saveSheetsSpreadsheet = (spreadsheet: string) => apiFetch<SpreadsheetVerification>('/api/v1/sheets-connection/spreadsheet', {
+  method: 'PUT', headers: SHEETS_HEADERS, body: JSON.stringify({ spreadsheet }),
+});
 export async function disconnectSheetsConnection(): Promise<void> {
   const session = apiSession.signal;
-  await apiResponse('/api/v1/sheets-connection', { method: 'DELETE' });
+  await apiResponse('/api/v1/sheets-connection', { method: 'DELETE', headers: { 'X-Requested-With': 'XmlHttpRequest' } });
   session.throwIfAborted();
 }
 

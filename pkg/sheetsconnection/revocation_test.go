@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,6 +45,10 @@ func TestConsentRevocationPreventsReplacement(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/revoke" {
+			t.Error("revoked while a saved grant exists")
+			return
+		}
 		if r.URL.Path == "/token" {
 			fmt.Fprint(w, `{"access_token":"access","refresh_token":"new-refresh","token_type":"Bearer"}`)
 			return
@@ -59,7 +62,7 @@ func TestConsentRevocationPreventsReplacement(t *testing.T) {
 		fmt.Fprint(w, `{"sheets":[{"properties":{"title":"PESANAN"}}]}`)
 	}))
 	defer fake.Close()
-	cfg := Config{OAuth: oauth2.Config{ClientID: "client", RedirectURL: "http://localhost/api/v1/sheets-connection/callback", Endpoint: oauth2.Endpoint{AuthURL: fake.URL + "/auth", TokenURL: fake.URL + "/token"}}, SpreadsheetID: "test"}
+	cfg := Config{OAuth: oauth2.Config{ClientID: "client", Endpoint: oauth2.Endpoint{AuthURL: fake.URL + "/auth", TokenURL: fake.URL + "/token"}}, SpreadsheetID: "test", RevokeURL: fake.URL + "/revoke"}
 	manager, err := New(ctx, cfg, store, option.WithEndpoint(fake.URL+"/"))
 	if err != nil {
 		t.Fatal(err)
@@ -72,13 +75,15 @@ func TestConsentRevocationPreventsReplacement(t *testing.T) {
 	if err = store.EditSheetsOAuthRecords(ctx, op.Access, op.ExpiresAt, true, func(r storage.SheetsOAuthRecords) (storage.SheetsOAuthRecords, error) { r.Grant = old; return r, nil }); err != nil {
 		t.Fatal(err)
 	}
-	address, err := manager.Start(ctx, op)
+	started, err := manager.Start(ctx, op)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, _ := url.Parse(address)
 	errs := make(chan error, 1)
-	go func() { _, e := manager.Complete(ctx, op, u.Query().Get("state"), "code", ""); errs <- e }()
+	go func() {
+		_, e := manager.Complete(ctx, op, CompleteInput{State: started.State, Code: "code", RedirectURI: "http://localhost"})
+		errs <- e
+	}()
 	select {
 	case <-entered:
 	case <-ctx.Done():

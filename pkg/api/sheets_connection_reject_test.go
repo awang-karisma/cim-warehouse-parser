@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,7 +33,7 @@ func TestSheetsConnectionRejectsInvalidCallbacks(t *testing.T) {
 		http.Error(w, "sensitive token response", 400)
 	}))
 	defer fake.Close()
-	manager, err := sheetsconnection.New(context.Background(), sheetsconnection.Config{OAuth: oauth2.Config{ClientID: "client", RedirectURL: "http://localhost:3000/api/v1/sheets-connection/callback", Endpoint: oauth2.Endpoint{AuthURL: fake.URL + "/auth", TokenURL: fake.URL + "/token"}}, SpreadsheetID: "private"}, store)
+	manager, err := sheetsconnection.New(context.Background(), sheetsconnection.Config{OAuth: oauth2.Config{ClientID: "client", Endpoint: oauth2.Endpoint{AuthURL: fake.URL + "/auth", TokenURL: fake.URL + "/token"}}, SpreadsheetID: "private"}, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,14 +44,18 @@ func TestSheetsConnectionRejectsInvalidCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := api.New(api.Config{Store: store, Worker: w, AppConfig: fixtureConfig(), SheetsConnection: manager})
-	send := func(method, path, cookie, origin string) (int, http.Header, []byte) {
+	send := func(method, path, cookie, origin, body string) (int, http.Header, []byte) {
 		t.Helper()
-		req, _ := http.NewRequest(method, path, nil)
+		req, _ := http.NewRequest(method, path, strings.NewReader(body))
 		if cookie != "" {
 			req.AddCookie(&http.Cookie{Name: "warehouse_session", Value: cookie})
 		}
 		if origin != "" {
 			req.Header.Set("Origin", origin)
+			req.Header.Set("X-Requested-With", "XmlHttpRequest")
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
 		}
 		res, e := srv.App().Test(req)
 		if e != nil {
@@ -63,41 +66,57 @@ func TestSheetsConnectionRejectsInvalidCallbacks(t *testing.T) {
 		_ = json.NewDecoder(res.Body).Decode(&data)
 		return res.StatusCode, res.Header, data
 	}
-	if status, _, _ := send("POST", "/api/v1/sheets-connection/start", first, "https://attacker.test"); status != 403 {
+	const self = "http://localhost" // the in-memory test request's own scheme and host
+	if status, _, _ := send("POST", "/api/v1/sheets-connection/start", first, "https://attacker.test", ""); status != 403 {
 		t.Fatalf("origin: %d", status)
 	}
-	status, _, body := send("POST", "/api/v1/sheets-connection/start", first, "http://localhost:3000")
+	// Without the custom header a request is refused even from this origin.
+	req, _ := http.NewRequest("POST", "/api/v1/sheets-connection/start", nil)
+	req.Header.Set("Origin", self)
+	req.AddCookie(&http.Cookie{Name: "warehouse_session", Value: first})
+	if res, _ := srv.App().Test(req); res.StatusCode != 403 {
+		t.Fatalf("missing X-Requested-With: %d", res.StatusCode)
+	}
+	req, _ = http.NewRequest("POST", "/api/v1/sheets-connection/start", nil)
+	req.Header.Set("Origin", self)
+	req.Header.Set("X-Requested-With", "XmlHttpRequest")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.AddCookie(&http.Cookie{Name: "warehouse_session", Value: first})
+	if res, _ := srv.App().Test(req); res.StatusCode != 403 {
+		t.Fatalf("cross-site fetch metadata: %d", res.StatusCode)
+	}
+	status, _, body := send("POST", "/api/v1/sheets-connection/start", first, self, "")
 	if status != 200 {
 		t.Fatalf("start: %d %s", status, body)
 	}
-	var started struct {
-		URL string `json:"authorization_url"`
+	var started sheetsconnection.Attempt
+	if err = json.Unmarshal(body, &started); err != nil || started.State == "" || started.ClientID != "client" {
+		t.Fatalf("attempt: %s %v", body, err)
 	}
-	if err = json.Unmarshal(body, &started); err != nil {
-		t.Fatal(err)
+	complete := `{"state":"` + started.State + `","code":"x"}`
+	if status, _, _ := send("GET", "/api/v1/sheets-connection/complete", first, self, ""); status != 405 && status != 404 {
+		t.Fatalf("GET complete: %d", status)
 	}
-	u, _ := url.Parse(started.URL)
-	cb := "/api/v1/sheets-connection/callback?state=" + url.QueryEscape(u.Query().Get("state")) + "&code=x"
-	if status, headers, _ := send("HEAD", cb, first, ""); status != 405 || headers.Get("Cache-Control") != "no-store" || headers.Get("Referrer-Policy") != "no-referrer" {
-		t.Fatalf("HEAD: %d %v", status, headers)
+	if status, _, _ := send("POST", "/api/v1/sheets-connection/complete", first, self, `{"state":"x","code":"a","error":"b"}`); status != 400 {
+		t.Fatalf("code and error: %d", status)
 	}
-	if status, _, _ := send("GET", cb, "", ""); status != 401 {
+	if status, _, _ := send("POST", "/api/v1/sheets-connection/complete", "", self, complete); status != 401 {
 		t.Fatalf("missing cookie: %d", status)
 	}
-	if status, headers, _ := send("GET", cb, second, ""); status != 303 || !strings.HasSuffix(headers.Get("Location"), "invalid_attempt") {
-		t.Fatalf("foreign session: %d %v", status, headers)
+	if status, _, body := send("POST", "/api/v1/sheets-connection/complete", second, self, complete); status != 200 || !strings.Contains(string(body), "invalid_attempt") {
+		t.Fatalf("foreign session: %d %s", status, body)
 	}
 	grantDefaultUser(t, store, model.PermSheetsConnectionConfigure)
-	if status, _, _ := send("GET", cb, first, ""); status != 403 {
+	if status, _, _ := send("POST", "/api/v1/sheets-connection/complete", first, self, complete); status != 403 {
 		t.Fatalf("revoked: %d", status)
 	}
-	if status, _, _ := send("POST", "/api/v1/sheets-connection/start", first, "http://localhost:3000"); status != 403 {
+	if status, _, _ := send("POST", "/api/v1/sheets-connection/start", first, self, ""); status != 403 {
 		t.Fatalf("configure only start: %d", status)
 	}
-	if status, _, _ := send("DELETE", "/api/v1/sheets-connection", first, "http://localhost:3000"); status != 204 {
+	if status, _, _ := send("DELETE", "/api/v1/sheets-connection", first, self, ""); status != 204 {
 		t.Fatalf("configure only disconnect: %d", status)
 	}
 	if calls.Load() != 0 {
-		t.Fatalf("invalid callback reached provider %d times", calls.Load())
+		t.Fatalf("invalid completion reached provider %d times", calls.Load())
 	}
 }
