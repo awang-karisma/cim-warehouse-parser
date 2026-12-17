@@ -77,9 +77,6 @@ jobs:
           # 2. Standalone server binary (backend only)
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$LDFLAGS" -o warehouse-server-linux-amd64-standalone ./cmd/warehouse-server
 
-          # 3. CLI parser binary
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$LDFLAGS" -o warehouse-parser-linux-amd64 ./cmd/warehouse-parser
-
       - name: Upload dev binaries
         uses: actions/upload-artifact@v4
         with:
@@ -87,7 +84,6 @@ jobs:
           path: |
             warehouse-server-linux-amd64-bundled
             warehouse-server-linux-amd64-standalone
-            warehouse-parser-linux-amd64
 
   dev-docker:
     name: Build & Push Dev Docker Images

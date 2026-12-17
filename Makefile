@@ -1,4 +1,4 @@
-.PHONY: dev dev-backend dev-frontend dev-server dev-web server parser build web-build embed test docker docker-standalone docker-all clean
+.PHONY: dev dev-backend dev-frontend dev-server dev-web server build web-build embed test docker docker-standalone docker-all clean
 
 VERSION ?= dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
@@ -24,10 +24,7 @@ dev-web: dev-frontend
 server:
 	go build $(LDFLAGS) -o bin/warehouse-server ./cmd/warehouse-server
 
-parser:
-	go build $(LDFLAGS) -o bin/warehouse-parser ./cmd/warehouse-parser
-
-build: server parser
+build: server
 
 web-build:
 	cd web && pnpm install && pnpm run build
