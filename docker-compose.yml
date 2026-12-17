@@ -1,6 +1,16 @@
+# Runs the image CI publishes to GHCR. IMAGE_TAG picks the channel: `latest` (stable, from main, the
+# default) or `dev` (prereleases, from dev); a pinned version such as `0.10.0` or `0.10.0-dev.3` also works.
+# Both services share the tag so migrations always match the server binary, and the image is pulled on
+# every `up` so a moving tag picks up new releases.
+#
+# To build from this checkout instead, uncomment `build: .` in both services and run
+#   WAREHOUSE_IMAGE=warehouse-parser IMAGE_TAG=local PULL_POLICY=build docker compose up -d
+# (the image name keeps the local build from being tagged as the GHCR image).
 services:
   warehouse-migrate:
-    build: .
+    image: ${WAREHOUSE_IMAGE:-ghcr.io/awang-karisma/cim-warehouse-parser}:${IMAGE_TAG:-latest}
+    # build: .
+    pull_policy: ${PULL_POLICY:-always}
     restart: "no"
     command: ["db", "up"]
     environment:
@@ -11,7 +21,9 @@ services:
       - warehouse-data:/data
 
   warehouse-server:
-    build: .
+    image: ${WAREHOUSE_IMAGE:-ghcr.io/awang-karisma/cim-warehouse-parser}:${IMAGE_TAG:-latest}
+    # build: .
+    pull_policy: ${PULL_POLICY:-always}
     container_name: warehouse-server
     restart: unless-stopped
     depends_on:

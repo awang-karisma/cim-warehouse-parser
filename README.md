@@ -316,6 +316,8 @@ docker compose up -d
 docker compose logs -f
 ```
 
+Compose runs the image CI publishes to `ghcr.io/awang-karisma/cim-warehouse-parser` instead of building locally, so the sidebar shows the real version and commit. `IMAGE_TAG` selects it: `latest` (stable releases from `main`, the default), `dev` (prereleases from `dev`), or a pinned version such as `0.10.0`. Both services use the same tag and pull on every `up`, so redeploying picks up a moving tag's newest build. If the GHCR package is private, run `docker login ghcr.io` (or add the registry in your deployment tool) first. To build from your checkout instead, uncomment `build: .` in both services and run `WAREHOUSE_IMAGE=warehouse-parser IMAGE_TAG=local PULL_POLICY=build docker compose up -d`.
+
 `warehouse-migrate` runs `warehouse-server db up` against the configured database and exits before `warehouse-server` starts. The container maps `/app/data` to the `/data` volume, so the default SQLite path remains persistent. For an existing deployment or cutover, set the final database environment (including `DB_PATH=/data/warehouse.db` when importing from the volume), then run `docker compose stop warehouse-server`, `docker compose run --rm warehouse-migrate`, and, only after both succeed, `docker compose up -d warehouse-server`. Other source paths must exist in both containers. Do not rely on an already-completed migration container being rerun. Stop other writers and back up the database before deployment.
 
 Access the application at `http://localhost:8080`.
