@@ -9,11 +9,15 @@ LDFLAGS := -ldflags "-s -w -X $(MODULE)/pkg/version.Version=$(VERSION) -X $(MODU
 GOPATH ?= $(shell go env GOPATH 2>/dev/null || echo "$(HOME)/go")
 export PATH := $(GOPATH)/bin:$(PATH)
 
+# Run the tool binaries directly (`go tool -n` prints their cached path). The `go tool` wrapper forwards
+# Ctrl+C's SIGINT to its child, which already got it from the terminal. Hivemind treats a second interrupt
+# as "kill now" and SIGKILLs Air before Air stops the server it runs in its own process group, leaving an
+# orphaned warehouse-server on the port.
 dev:
-	go tool hivemind Procfile.dev
+	@exec "$$(go tool -n hivemind)" Procfile.dev
 
 dev-backend:
-	go tool air
+	@exec "$$(go tool -n air)"
 
 dev-frontend:
 	pnpm --dir web dev
