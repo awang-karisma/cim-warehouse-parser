@@ -1065,6 +1065,16 @@ export const dict: RawDictionary = {
       description: "Masuk dengan Google dan pilih spreadsheet yang disinkronkan Warehouse Parser, bahkan saat tidak ada pengguna yang masuk.",
       notConnected: "Belum terhubung", connected: "Otorisasi tersimpan", reconnectRequired: "Perlu menghubungkan ulang",
       connect: "Hubungkan Google Sheets", reconnect: "Hubungkan ulang Google Sheets", disconnect: "Putuskan koneksi",
+      disabled: {
+        title: "Belum disiapkan di server ini",
+        explain: "Menghubungkan Google Sheets di sini memerlukan klien OAuth Google. Minta pengelola deployment Warehouse Parser mengatur variabel lingkungan berikut:",
+        fallback: {
+          service_account: "Sementara itu, sinkronisasi membaca spreadsheet di SPREADSHEET_ID dengan akun layanan Google milik server.",
+          api_key: "Sementara itu, sinkronisasi membaca spreadsheet di SPREADSHEET_ID dengan kunci API Google, yang hanya berfungsi untuk sheet yang dibagikan secara publik.",
+          csv: "Sementara itu, sinkronisasi membaca file CSV lokal, bukan Google Sheets, sehingga pesanan mungkin tidak lengkap atau tidak terbaru.",
+        },
+        restart: "Setelah diatur, mulai ulang atau deploy ulang server, lalu muat ulang halaman ini.",
+      },
       triggerRequired: "Menghubungkan, menghubungkan ulang, atau menyimpan spreadsheet juga memerlukan izin menjalankan sinkronisasi.",
       confirm: "Sinkronisasi berikutnya akan berhenti dan akses Google untuk Warehouse Parser dicabut. Data yang diimpor dan spreadsheet yang dipilih tetap tersedia.",
       loading: "Memuat koneksi…", pending: "Memproses…", retry: "Coba lagi", loadFailed: "Koneksi tidak dapat dimuat. Coba lagi.",

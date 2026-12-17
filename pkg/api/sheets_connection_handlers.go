@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/awang-karisma/warehouse-parser/pkg/config"
 	"github.com/awang-karisma/warehouse-parser/pkg/sheetsconnection"
 	"github.com/awang-karisma/warehouse-parser/pkg/storage"
 	"github.com/gofiber/fiber/v3"
@@ -46,9 +47,41 @@ func sheetsOperator(c fiber.Ctx) sheetsconnection.Operator {
 	a := accessFromContext(c.Context())
 	return sheetsconnection.Operator{Access: a.identity, ExpiresAt: a.expiresAt, SessionDigest: sha256.Sum256([]byte(c.Cookies("warehouse_session")))}
 }
+
+// Where sync reads orders while the Settings Sheets connection is disabled.
+const (
+	SheetsFallbackServiceAccount = "service_account"
+	SheetsFallbackAPIKey         = "api_key"
+	SheetsFallbackCSV            = "csv"
+)
+
+// SheetsMissingSettings names the environment variables still needed to enable the Sheets connection
+// in Settings. Names only: values are never reported.
+func SheetsMissingSettings(cfg *config.Config) []string {
+	missing := []string{}
+	if cfg == nil {
+		return []string{"SHEETS_OAUTH_CLIENT_ID", "SHEETS_OAUTH_CLIENT_SECRET", "SHEETS_OAUTH_ENCRYPTION_KEY", "GOOGLE_CLIENT_ID"}
+	}
+	for _, v := range []struct{ name, value string }{
+		{"SHEETS_OAUTH_CLIENT_ID", cfg.SheetsOAuthClientID},
+		{"SHEETS_OAUTH_CLIENT_SECRET", cfg.SheetsOAuthClientSecret},
+		{"SHEETS_OAUTH_ENCRYPTION_KEY", cfg.SheetsOAuthEncryptionKey},
+		{"GOOGLE_CLIENT_ID", cfg.GoogleClientID},
+	} {
+		if strings.TrimSpace(v.value) == "" {
+			missing = append(missing, v.name)
+		}
+	}
+	return missing
+}
+
 func (s *Server) handleSheetsStatus(c fiber.Ctx) error {
 	if s.sheetsConnection == nil {
-		return c.JSON(fiber.Map{"state": "disabled"})
+		fallback := s.sheetsFallback
+		if fallback == "" {
+			fallback = SheetsFallbackCSV
+		}
+		return c.JSON(fiber.Map{"state": "disabled", "missing": SheetsMissingSettings(s.appConfig), "fallback": fallback})
 	}
 	state, err := s.sheetsConnection.Status(c.Context())
 	if err != nil {

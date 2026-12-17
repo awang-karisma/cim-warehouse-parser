@@ -109,6 +109,7 @@ func main() {
 	defer cancel()
 	var sheetsManager *sheetsconnection.Connection
 	var w *worker.Worker
+	var sheetsFallback string
 	if sheetsOAuthEnabled {
 		sheetsManager, err = sheetsconnection.New(ctx, sheetsCfg, store)
 		if err != nil {
@@ -116,7 +117,10 @@ func main() {
 		}
 		w, err = worker.NewWithFetcherSource(cfg.WorkerConfig(), store, sheetsManager.Fetcher)
 	} else {
-		w, err = worker.New(cfg.WorkerConfig(), store, initFetcher(cfg))
+		log.Printf("Google Sheets connection in Settings is disabled: set %s to enable it", strings.Join(api.SheetsMissingSettings(cfg), ", "))
+		var fetcher worker.Fetcher
+		fetcher, sheetsFallback = initFetcher(cfg)
+		w, err = worker.New(cfg.WorkerConfig(), store, fetcher)
 	}
 	if err != nil {
 		log.Fatalf("failed to initialize worker: %v", err)
@@ -155,6 +159,7 @@ func main() {
 		AccurateSession:  accSession,
 		AccurateRegistry: accRegistry,
 		SheetsConnection: sheetsManager,
+		SheetsFallback:   sheetsFallback,
 	})
 
 	if embeddedFS != nil {
@@ -240,7 +245,9 @@ func main() {
 	log.Println("Server gracefully stopped.")
 }
 
-func initFetcher(cfg *config.Config) worker.Fetcher {
+// initFetcher builds the legacy fetcher used when the Settings Sheets connection is disabled, and names
+// its source (one of the api.SheetsFallback* values) so Settings can say where synced data comes from.
+func initFetcher(cfg *config.Config) (worker.Fetcher, string) {
 	credsPath := cfg.GoogleApplicationCredentials
 	if credsPath == "" {
 		credsPath = os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")
@@ -264,7 +271,7 @@ func initFetcher(cfg *config.Config) worker.Fetcher {
 		if err == nil {
 			log.Printf("Using Google Sheets fetcher with spreadsheet ID %s, sheet %s",
 				cfg.SpreadsheetID, cfg.SheetName)
-			return worker.NewSheetsFetcher(svc, cfg.SpreadsheetID, cfg.SheetName).WithPOSheetName(cfg.POSheetName)
+			return worker.NewSheetsFetcher(svc, cfg.SpreadsheetID, cfg.SheetName).WithPOSheetName(cfg.POSheetName), api.SheetsFallbackServiceAccount
 		}
 		log.Printf("warning: failed to initialize Google Sheets service from credentials (%s): %v. Falling back to CSV", credsPath, err)
 	} else if cfg.GoogleAPIKey != "" || os.Getenv("GOOGLE_API_KEY") != "" {
@@ -275,11 +282,11 @@ func initFetcher(cfg *config.Config) worker.Fetcher {
 		svc, err := sheets.NewService(context.Background(), option.WithAPIKey(apiKey))
 		if err == nil {
 			log.Printf("Using Google Sheets fetcher with API Key for spreadsheet ID %s, sheet %s", cfg.SpreadsheetID, cfg.SheetName)
-			return worker.NewSheetsFetcher(svc, cfg.SpreadsheetID, cfg.SheetName).WithPOSheetName(cfg.POSheetName)
+			return worker.NewSheetsFetcher(svc, cfg.SpreadsheetID, cfg.SheetName).WithPOSheetName(cfg.POSheetName), api.SheetsFallbackAPIKey
 		}
 		log.Printf("warning: failed to initialize Google Sheets service with API Key: %v. Falling back to CSV", err)
 	}
 
 	log.Printf("Using CSV fallback fetcher from: %s", cfg.CSVFallbackPath)
-	return worker.NewCSVFetcher(cfg.CSVFallbackPath)
+	return worker.NewCSVFetcher(cfg.CSVFallbackPath), api.SheetsFallbackCSV
 }

@@ -1067,6 +1067,16 @@ export const dict = {
       description: "Sign in with Google and choose the spreadsheet Warehouse Parser syncs, even while nobody is signed in.",
       notConnected: "Not connected", connected: "Authorization saved", reconnectRequired: "Reconnect required",
       connect: "Connect Google Sheets", reconnect: "Reconnect Google Sheets", disconnect: "Disconnect",
+      disabled: {
+        title: "Not set up on this server",
+        explain: "Connecting Google Sheets here needs a Google OAuth client. Ask whoever deploys Warehouse Parser to set these environment variables:",
+        fallback: {
+          service_account: "Until then, sync reads the spreadsheet set in SPREADSHEET_ID with the server's Google service account.",
+          api_key: "Until then, sync reads the spreadsheet set in SPREADSHEET_ID with a Google API key, which only works for publicly shared sheets.",
+          csv: "Until then, sync reads a local CSV file instead of Google Sheets, so orders may be missing or out of date.",
+        },
+        restart: "After setting them, restart or redeploy the server, then reload this page.",
+      },
       triggerRequired: "Connecting, reconnecting, or saving a spreadsheet also requires permission to run synchronization.",
       confirm: "Future sync will stop and Warehouse Parser's Google access is revoked. Imported data and the selected spreadsheet stay.",
       loading: "Loading connection…", pending: "Working…", retry: "Retry", loadFailed: "Could not load the connection. Try again.",
