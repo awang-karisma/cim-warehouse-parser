@@ -331,7 +331,7 @@ export const Settings: Component = () => {
               <div class="flex justify-between items-center text-sm py-1">
                 <span class="text-xs text-muted-foreground">{t('settings.appVersion')}</span>
                 <Show when={!system.loading} fallback={<Skeleton class="h-5 w-20" />}>
-                  <span class="font-semibold">{system()?.version || 'v1.0.0'}</span>
+                  <span class="font-semibold">{system()?.version || '-'}</span>
                 </Show>
               </div>
               <Separator />

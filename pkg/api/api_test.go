@@ -21,6 +21,7 @@ import (
 	"github.com/awang-karisma/warehouse-parser/pkg/config"
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
 	"github.com/awang-karisma/warehouse-parser/pkg/storage"
+	"github.com/awang-karisma/warehouse-parser/pkg/version"
 	"github.com/awang-karisma/warehouse-parser/pkg/worker"
 	"github.com/gofiber/fiber/v3"
 )
@@ -704,8 +705,8 @@ func TestNewEndpoints(t *testing.T) {
 			} `json:"tables"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&data)
-		if data.Version != "v1.0.0" {
-			t.Errorf("expected version v1.0.0, got %s", data.Version)
+		if data.Version != version.Version {
+			t.Errorf("expected version %s, got %s", version.Version, data.Version)
 		}
 		if data.DBDriver != "sqlite" || data.Database.Driver != "sqlite" || !data.Database.Connected || data.Database.SchemaVersion != 2 || data.Database.Stats["journal_mode"] == "" {
 			t.Errorf("unexpected database status: %+v", data.Database)
