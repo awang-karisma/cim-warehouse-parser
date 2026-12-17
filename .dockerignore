@@ -1,0 +1,2 @@
+# Keep host dependency trees out of image builds; each stage installs its own.
+**/node_modules
