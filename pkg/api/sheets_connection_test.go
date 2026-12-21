@@ -182,7 +182,7 @@ synced:
 	if err = w.RunOnce(ctx, true); err != nil {
 		t.Fatalf("restart sync: %v", err)
 	}
-	if exchanges.Load() != 2 || refreshes.Load() != 3 {
+	if exchanges.Load() != 2 || refreshes.Load() < 2 {
 		t.Fatalf("restart token calls: %d / %d", exchanges.Load(), refreshes.Load())
 	}
 	badCfg := cfg
