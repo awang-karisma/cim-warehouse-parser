@@ -29,9 +29,6 @@ type Config struct {
 	WorkHoursEnd               string         `json:"work_hours_end"`   // "17:00", HH:MM 24h format
 	Timezone                   string         `json:"timezone"`         // e.g. "Asia/Makassar", default UTC+8
 	WorkDays                   []time.Weekday `json:"work_days"`        // e.g. Mon-Sat
-	SpreadsheetID              string         `json:"spreadsheet_id"`
-	SheetName                  string         `json:"sheet_name"`
-	POSheetName                string         `json:"po_sheet_name"`
 	CSVFallbackPath            string         `json:"csv_fallback_path"`
 	BypassWorkHoursOnFirstSync *bool          `json:"bypass_work_hours_on_first_sync"`
 }

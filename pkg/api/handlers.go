@@ -890,7 +890,12 @@ func (s *Server) handleConfig(ctx context.Context, input *struct{}) (*ConfigOutp
 			invalidatedAt = ts.UTC().Format(time.RFC3339)
 		}
 	}
-	spreadsheetID := cfg.SpreadsheetID
+	spreadsheetID := ""
+	if s.store != nil {
+		if id, err := s.store.ReadSheetsSpreadsheetID(ctx); err == nil {
+			spreadsheetID = id
+		}
+	}
 	if s.sheetsConnection != nil {
 		if id, err := s.sheetsConnection.SpreadsheetID(ctx); err == nil {
 			spreadsheetID = id

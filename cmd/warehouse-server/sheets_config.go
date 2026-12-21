@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/hex"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/awang-karisma/warehouse-parser/pkg/config"
@@ -12,8 +11,6 @@ import (
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/sheets/v4"
 )
-
-var spreadsheetIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func sheetsOAuthConfig(cfg *config.Config) (sheetsconnection.Config, bool, error) {
 	var result sheetsconnection.Config
@@ -36,12 +33,8 @@ func sheetsOAuthConfig(cfg *config.Config) (sheetsconnection.Config, bool, error
 	if err != nil || len(decoded) != 32 {
 		return result, false, fmt.Errorf("invalid SHEETS_OAUTH_ENCRYPTION_KEY")
 	}
-	if !spreadsheetIDPattern.MatchString(cfg.SpreadsheetID) {
-		return result, false, fmt.Errorf("invalid SPREADSHEET_ID")
-	}
 	copy(result.EncryptionKey[:], decoded)
 	result.OAuth = oauth2.Config{ClientID: id, ClientSecret: secret, Endpoint: google.Endpoint, Scopes: []string{sheets.SpreadsheetsReadonlyScope}}
-	result.SpreadsheetID, result.SheetName, result.POSheetName = cfg.SpreadsheetID, cfg.SheetName, cfg.POSheetName
 	result.PickerAPIKey = strings.TrimSpace(cfg.SheetsPickerAPIKey)
 	return result, true, nil
 }

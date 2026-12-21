@@ -119,7 +119,7 @@ func main() {
 	} else {
 		log.Printf("Google Sheets connection in Settings is disabled: set %s to enable it", strings.Join(api.SheetsMissingSettings(cfg), ", "))
 		var fetcher worker.Fetcher
-		fetcher, sheetsFallback = initFetcher(cfg)
+		fetcher, sheetsFallback = initFetcher(cfg, store)
 		w, err = worker.New(cfg.WorkerConfig(), store, fetcher)
 	}
 	if err != nil {
@@ -247,7 +247,7 @@ func main() {
 
 // initFetcher builds the legacy fetcher used when the Settings Sheets connection is disabled, and names
 // its source (one of the api.SheetsFallback* values) so Settings can say where synced data comes from.
-func initFetcher(cfg *config.Config) (worker.Fetcher, string) {
+func initFetcher(cfg *config.Config, store *storage.Storage) (worker.Fetcher, string) {
 	credsPath := cfg.GoogleApplicationCredentials
 	if credsPath == "" {
 		credsPath = os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")
@@ -269,9 +269,8 @@ func initFetcher(cfg *config.Config) (worker.Fetcher, string) {
 			option.WithScopes(sheets.SpreadsheetsReadonlyScope),
 		)
 		if err == nil {
-			log.Printf("Using Google Sheets fetcher with spreadsheet ID %s, sheet %s",
-				cfg.SpreadsheetID, cfg.SheetName)
-			return worker.NewSheetsFetcher(svc, cfg.SpreadsheetID, cfg.SheetName).WithPOSheetName(cfg.POSheetName), api.SheetsFallbackServiceAccount
+			log.Printf("Using Google Sheets credentials; spreadsheet and tabs are selected in Settings")
+			return &databaseSheetsFetcher{store: store, svc: svc}, api.SheetsFallbackServiceAccount
 		}
 		log.Printf("warning: failed to initialize Google Sheets service from credentials (%s): %v. Falling back to CSV", credsPath, err)
 	} else if cfg.GoogleAPIKey != "" || os.Getenv("GOOGLE_API_KEY") != "" {
@@ -281,8 +280,8 @@ func initFetcher(cfg *config.Config) (worker.Fetcher, string) {
 		}
 		svc, err := sheets.NewService(context.Background(), option.WithAPIKey(apiKey))
 		if err == nil {
-			log.Printf("Using Google Sheets fetcher with API Key for spreadsheet ID %s, sheet %s", cfg.SpreadsheetID, cfg.SheetName)
-			return worker.NewSheetsFetcher(svc, cfg.SpreadsheetID, cfg.SheetName).WithPOSheetName(cfg.POSheetName), api.SheetsFallbackAPIKey
+			log.Printf("Using Google Sheets API key; spreadsheet and tabs are selected in Settings")
+			return &databaseSheetsFetcher{store: store, svc: svc}, api.SheetsFallbackAPIKey
 		}
 		log.Printf("warning: failed to initialize Google Sheets service with API Key: %v. Falling back to CSV", err)
 	}

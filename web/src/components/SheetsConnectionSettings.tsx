@@ -141,12 +141,12 @@ export const SheetsConnectionSettings: Component = () => {
     }
   };
 
-  const canAuthorize = () => canTrigger() && !busy() && googleReady() && Boolean(attempt());
+  const canAuthorize = () => canTrigger() && !busy() && googleReady() && Boolean(attempt()) && Boolean(parsedId());
   // Opens Google's consent popup synchronously from the click. fileAccess requests drive.file only
   // (incremental); otherwise a changed spreadsheet travels with the consent and is saved only if it verifies.
   function authorize(fileAccess: boolean) {
     const prepared = attempt();
-    if (!canTrigger() || busy() || (!fileAccess && invalidInput())) return;
+    if (!canTrigger() || busy() || !parsedId() || invalidInput()) return;
     if (!prepared || !googleReady() || Date.parse(prepared.expires_at) - Date.now() < 30_000) { setFailed(true); void prepare(); return; }
     const spreadsheet = !fileAccess && changed() ? parsedId()! : undefined;
     setBusy(true); setFailed(false); setFeedback(undefined); setAttempt(undefined);

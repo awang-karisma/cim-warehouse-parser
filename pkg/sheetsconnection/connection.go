@@ -304,7 +304,8 @@ func (c *Connection) Complete(ctx context.Context, op Operator, in CompleteInput
 		if target != "" {
 			spreadsheet = target
 		}
-		switch c.verify(ctx, cl, spreadsheet).Result {
+		verdict := c.verifySpreadsheetAccess(ctx, cl, spreadsheet)
+		switch verdict {
 		case VerdictOK:
 		case VerdictExcelNeedsAccess, VerdictExcelNeedsPick:
 			return discard(ExcelFile)

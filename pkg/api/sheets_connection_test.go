@@ -153,12 +153,12 @@ synced:
 		t.Fatal("replay reached Google")
 	}
 	blankHeaders.Store(true)
-	if result := sheetsConsent(t, srv, cookie, ""); result != "sheet_unavailable" {
-		t.Fatalf("blank header result: %s", result)
+	if result := sheetsConsent(t, srv, cookie, ""); result != "connected" {
+		t.Fatalf("consent should not require deployment tab headers: %s", result)
 	}
 	after, err := store.ReadSheetsOAuthGrant(ctx)
-	if err != nil || after != raw {
-		t.Fatalf("failed reconnect replaced grant: %v", err)
+	if err != nil || after == "" || after == raw {
+		t.Fatalf("successful reconnect did not install new grant: %v", err)
 	}
 	blankHeaders.Store(false)
 	stopWorker()
@@ -182,7 +182,7 @@ synced:
 	if err = w.RunOnce(ctx, true); err != nil {
 		t.Fatalf("restart sync: %v", err)
 	}
-	if exchanges.Load() != 2 || refreshes.Load() != 2 {
+	if exchanges.Load() != 2 || refreshes.Load() != 3 {
 		t.Fatalf("restart token calls: %d / %d", exchanges.Load(), refreshes.Load())
 	}
 	badCfg := cfg

@@ -283,6 +283,23 @@ func (c *Connection) verifyWithNames(ctx context.Context, cl *clients, id, prima
 	return v
 }
 
+// verifySpreadsheetAccess confirms the grant can open the spreadsheet without requiring
+// deployment-default tab names. Tab and header validation happens when staff select tabs.
+func (c *Connection) verifySpreadsheetAccess(ctx context.Context, cl *clients, id string) Verdict {
+	metadata, err := cl.sheets.Spreadsheets.Get(id).Fields("spreadsheetId").Context(ctx).Do()
+	if err == nil && metadata != nil && metadata.SpreadsheetId == id {
+		return VerdictOK
+	}
+	if err != nil && isOfficeFile(err) {
+		if cl.drive == nil {
+			return VerdictExcelNeedsAccess
+		}
+		_, _, verdict := c.downloadWorkbook(ctx, cl.drive, id)
+		return verdict
+	}
+	return verdictFor(err)
+}
+
 // verify checks that the configured tabs of spreadsheet id are readable and each has a header row.
 func (c *Connection) verify(ctx context.Context, cl *clients, id string) Verification {
 	primary, po := c.sheetNames()

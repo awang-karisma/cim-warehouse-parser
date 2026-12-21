@@ -54,12 +54,6 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Timezone != "Asia/Makassar" {
 		t.Errorf("expected Timezone=Asia/Makassar, got %s", cfg.Timezone)
 	}
-	if cfg.SpreadsheetID != "1X3FqpqpP7utvkyFK98YE863ItVsvmmUrBTBsGfuzK3s" {
-		t.Errorf("expected SpreadsheetID default, got %s", cfg.SpreadsheetID)
-	}
-	if cfg.SheetName != "PESANAN" {
-		t.Errorf("expected SheetName=PESANAN, got %s", cfg.SheetName)
-	}
 	if cfg.CSVFallbackPath != "testdata/orders_sample.csv" {
 		t.Errorf("expected CSVFallbackPath=testdata/orders_sample.csv, got %s", cfg.CSVFallbackPath)
 	}
@@ -109,12 +103,13 @@ func TestEnvOverrides(t *testing.T) {
 	t.Setenv("SYNC_WORK_HOURS_START", "07:30")
 	t.Setenv("SYNC_WORK_HOURS_END", "18:30")
 	t.Setenv("SYNC_TIMEZONE", "Asia/Jakarta")
-	t.Setenv("SPREADSHEET_ID", "custom-sheet-id")
-	t.Setenv("SHEET_NAME", "CUSTOM_SHEET")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/path/to/creds.json")
 	t.Setenv("GOOGLE_API_KEY", "AIzaSyFakeKey123")
 	t.Setenv("CSV_FALLBACK_PATH", "custom/sample.csv")
 	t.Setenv("SYNC_BYPASS_WORK_HOURS_ON_FIRST_SYNC", "false")
+	t.Setenv("SPREADSHEET_ID", "ignored-env-sheet")
+	t.Setenv("SHEET_NAME", "IGNORED_TAB")
+	t.Setenv("PO_SHEET_NAME", "IGNORED_PO_TAB")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -139,12 +134,6 @@ func TestEnvOverrides(t *testing.T) {
 	if cfg.Timezone != "Asia/Jakarta" {
 		t.Errorf("expected Timezone=Asia/Jakarta, got %s", cfg.Timezone)
 	}
-	if cfg.SpreadsheetID != "custom-sheet-id" {
-		t.Errorf("expected SpreadsheetID=custom-sheet-id, got %s", cfg.SpreadsheetID)
-	}
-	if cfg.SheetName != "CUSTOM_SHEET" {
-		t.Errorf("expected SheetName=CUSTOM_SHEET, got %s", cfg.SheetName)
-	}
 	if cfg.GoogleApplicationCredentials != "/path/to/creds.json" {
 		t.Errorf("expected GoogleApplicationCredentials=/path/to/creds.json, got %s", cfg.GoogleApplicationCredentials)
 	}
@@ -159,8 +148,8 @@ func TestEnvOverrides(t *testing.T) {
 	}
 
 	wCfg := cfg.WorkerConfig()
-	if wCfg.Interval != 45*time.Minute || wCfg.WorkHoursStart != "07:30" || wCfg.SpreadsheetID != "custom-sheet-id" {
-		t.Errorf("expected WorkerConfig to inherit config fields, got %+v", wCfg)
+	if wCfg.Interval != 45*time.Minute || wCfg.WorkHoursStart != "07:30" {
+		t.Errorf("expected WorkerConfig scheduling fields, got %+v", wCfg)
 	}
 	if wCfg.BypassWorkHoursOnFirstSync == nil || *wCfg.BypassWorkHoursOnFirstSync != false {
 		t.Errorf("expected WorkerConfig BypassWorkHoursOnFirstSync to be false")

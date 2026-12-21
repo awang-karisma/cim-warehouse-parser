@@ -26,7 +26,6 @@ func TestSheetsOAuthServerConfig(t *testing.T) {
 		{"missing secret", func(c *config.Config) { c.SheetsOAuthClientSecret = "" }},
 		{"missing key", func(c *config.Config) { c.SheetsOAuthEncryptionKey = "" }},
 		{"invalid key", func(c *config.Config) { c.SheetsOAuthEncryptionKey = "sensitive-invalid-key" }},
-		{"invalid spreadsheet", func(c *config.Config) { c.SpreadsheetID = " fixture " }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -105,6 +105,9 @@ func (c *Connection) Fetcher(ctx context.Context) (worker.Fetcher, error) {
 		return nil, errors.New("Google Sheets fetch failed")
 	}
 	id := c.effective(settings[spreadsheetKey])
+	if id == "" {
+		return nil, errors.New("spreadsheet source is not configured; select a spreadsheet in Settings")
+	}
 	primary, po := c.sheetNamesFromSettings(settings)
 	if strings.TrimSpace(primary) == "" {
 		return nil, errors.New("Google Sheets tab selection is incomplete; choose a tab in Settings")
