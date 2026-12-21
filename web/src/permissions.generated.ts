@@ -28,6 +28,8 @@ export type Permission =
   | "driver:delete"
   | "driver:read"
   | "driver:update"
+  | "importer:read"
+  | "importer:update"
   | "item:export"
   | "item:read"
   | "logger_device:read"

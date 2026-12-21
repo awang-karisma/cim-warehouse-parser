@@ -22,6 +22,8 @@ const (
 	PermSyncRead                  Permission = "sync:read"
 	PermSyncTrigger               Permission = "sync:trigger"
 	PermSheetsConnectionConfigure Permission = "sheets_connection:configure"
+	PermImporterRead              Permission = "importer:read"
+	PermImporterUpdate            Permission = "importer:update"
 	PermSystemRead                Permission = "system:read"
 	PermWorkdayRead               Permission = "workday:read"
 	PermWorkdayUpdate             Permission = "workday:update"
@@ -85,6 +87,8 @@ var permissionRegistry = map[Permission]struct{}{
 	PermTimelineRead:              {},
 	PermSyncRead:                  {},
 	PermSyncTrigger:               {},
+	PermImporterRead:              {},
+	PermImporterUpdate:            {},
 	PermSheetsConnectionConfigure: {},
 	PermSystemRead:                {},
 	PermWorkdayRead:               {},

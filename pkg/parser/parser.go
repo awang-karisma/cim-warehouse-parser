@@ -53,13 +53,24 @@ func ParseSheetWithAliases(ctx context.Context, svc *sheets.Service, spreadsheet
 		sheetName = "PESANAN"
 	}
 
+	values, headerErr := svc.Spreadsheets.Values.Get(spreadsheetID, sheetName+"!1:1").Context(ctx).Do()
+	if headerErr == nil && len(values.Values) > 0 {
+		for _, cell := range values.Values[0] {
+			if fmt.Sprint(cell) == "1" {
+				rawRows, err := parseNumberedRows(ctx, svc, spreadsheetID, sheetName)
+				if err != nil {
+					return nil, nil, fmt.Errorf("failed to parse sheet %q: %w", sheetName, err)
+				}
+				items := normalizer.NormalizeRows(rawRows)
+				items = applyCustomerAliases(items, aliases)
+				return items, normalizer.GroupOrders(items), nil
+			}
+		}
+	}
 	cfg := gsheets.MakeConfig(svc, spreadsheetID,
-		gsheets.WithContext(ctx),
-		gsheets.WithSheetName(sheetName),
-		gsheets.WithAllowSkipColumns(true),
-		gsheets.WithAllowSkipFields(true),
+		gsheets.WithContext(ctx), gsheets.WithSheetName(sheetName),
+		gsheets.WithAllowSkipColumns(true), gsheets.WithAllowSkipFields(true),
 	)
-
 	rawRows, err := gsheets.ParseSheetIntoStructSlice[model.RawOrderRow](cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to parse sheet %q: %w", sheetName, err)

@@ -1117,6 +1117,7 @@ export const dict = {
         save: "Save spreadsheet", revert: "Revert",
         saved: "Spreadsheet saved. Sync requested.", notSaved: "Spreadsheet not saved.",
       },
+      importer: { title: 'Spreadsheet importer', description: 'Choose the header row, map columns, and preview parsed rows before synchronization.', headerRow: 'Header row', checking: 'Checking…', preview: 'Preview rows', availableTabs: 'Available tabs', columnPlaceholder: 'Column heading', save: 'Save mapping', saved: 'Mapping saved. Sync requested.' },
       tabs: {
         title: "Spreadsheet tabs",
         help: "Choose the tabs used for orders and purchase orders. This changes sync routing without asking for Google consent again.",

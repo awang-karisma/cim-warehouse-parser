@@ -227,7 +227,7 @@ async function apiResponse(path: string, options?: RequestInit): Promise<Respons
   return res;
 }
 
-async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const session = apiSession.signal;
   const result = await (await apiResponse(path, options)).json() as T;
   session.throwIfAborted();

@@ -2,12 +2,14 @@ package sheetsconnection
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
+	"github.com/awang-karisma/warehouse-parser/pkg/parser"
 	"github.com/awang-karisma/warehouse-parser/pkg/worker"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/drive/v3"
@@ -40,6 +42,20 @@ func (f *safeFetcher) Fetch(ctx context.Context, aliases map[string]model.Custom
 func (f *safeFetcher) FetchPurchaseOrders(ctx context.Context, aliases map[string]string) ([]model.PurchaseOrderItem, error) {
 	items, err := f.fetcher.FetchPurchaseOrders(ctx, aliases)
 	return items, safeFetchError(err)
+}
+
+type mappedFetcher struct {
+	svc      *sheets.Service
+	id, tab  string
+	mapping  ImportMapping
+	fallback *safeFetcher
+}
+
+func (f *mappedFetcher) Fetch(ctx context.Context, aliases map[string]model.CustomerAlias) ([]model.NormalizedItem, []model.Order, error) {
+	return parser.ParseMappedSheet(ctx, f.svc, f.id, f.tab, f.mapping.HeaderRow, f.mapping.Columns, aliases)
+}
+func (f *mappedFetcher) FetchPurchaseOrders(ctx context.Context, aliases map[string]string) ([]model.PurchaseOrderItem, error) {
+	return f.fallback.FetchPurchaseOrders(ctx, aliases)
 }
 
 // clients are the Google API services for one grant. drive is nil unless the grant includes drive.file.
@@ -89,7 +105,7 @@ func (c *Connection) grantClients(raw string) (*clients, error) {
 // together. A native Google Sheet is read through the Sheets API; an Excel workbook stored in Drive
 // is downloaded once and serves both the order and the purchase-order fetch.
 func (c *Connection) Fetcher(ctx context.Context) (worker.Fetcher, error) {
-	settings, err := c.store.GetAppSettings(ctx, []string{grantKey, spreadsheetKey, primaryTabSetting, purchaseOrderTabSetting})
+	settings, err := c.store.GetAppSettings(ctx, []string{grantKey, spreadsheetKey, primaryTabSetting, purchaseOrderTabSetting, importerMappingKey})
 	if err != nil {
 		return nil, errors.New("Google Sheets fetch failed")
 	}
@@ -131,5 +147,12 @@ func (c *Connection) Fetcher(ctx context.Context) (worker.Fetcher, error) {
 			return nil, errors.New("Excel file download failed")
 		}
 	}
-	return &safeFetcher{fetcher: worker.NewSheetsFetcher(cl.sheets, id, primary).WithPOSheetName(po)}, nil
+	base := &safeFetcher{fetcher: worker.NewSheetsFetcher(cl.sheets, id, primary).WithPOSheetName(po)}
+	if rawMapping := settings[importerMappingKey]; rawMapping != "" {
+		var mapping ImportMapping
+		if json.Unmarshal([]byte(rawMapping), &mapping) == nil && len(mapping.Columns) > 0 {
+			return &mappedFetcher{svc: cl.sheets, id: id, tab: primary, mapping: mapping, fallback: base}, nil
+		}
+	}
+	return base, nil
 }

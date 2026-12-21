@@ -444,6 +444,8 @@ Business endpoints are under `/api/v1`. A slash-separated pair of methods and ca
 | `/sheets-connection/start`, `/sheets-connection/complete` | POST | `sheets_connection:configure` and `sync:trigger` |
 | `/sheets-connection/spreadsheet/check`; `/sheets-connection/spreadsheet`, `/sheets-connection/picker-session` | POST; PUT, POST | `sheets_connection:configure`; `sheets_connection:configure` and `sync:trigger` |
 | `/sheets-connection/sheets` | GET / PUT | `sheets_connection:configure`; PUT also requires `sync:trigger` and saves verified order/purchase-order tabs without reauthentication |
+| `/sheets-connection/importer` | GET / PUT | `importer:read` + `sheets_connection:configure`; PUT also requires `importer:update` + `sync:trigger` |
+| `/sheets-connection/importer/preview` | POST | `importer:read` + `sheets_connection:configure`; returns server-parsed sample rows |
 | `/system`, `/config` | GET | `system:read` |
 | `/workday-policies` | GET / PUT | `workday:read` / `workday:update` |
 | `/delivery-flow/candidates`, `/delivery-runs`, `/delivery-runs/{id}` | GET | `delivery:read` |

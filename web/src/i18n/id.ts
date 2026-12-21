@@ -1115,6 +1115,7 @@ export const dict: RawDictionary = {
         save: "Simpan spreadsheet", revert: "Batalkan",
         saved: "Spreadsheet tersimpan. Sinkronisasi diminta.", notSaved: "Spreadsheet tidak disimpan.",
       },
+      importer: { title: 'Importer spreadsheet', description: 'Pilih baris header, petakan kolom, dan lihat contoh data sebelum sinkronisasi.', headerRow: 'Baris header', checking: 'Memeriksa…', preview: 'Pratinjau baris', availableTabs: 'Tab tersedia', columnPlaceholder: 'Nama kolom', save: 'Simpan pemetaan', saved: 'Pemetaan tersimpan. Sinkronisasi diminta.' },
       tabs: {
         title: "Tab spreadsheet",
         help: "Pilih tab untuk pesanan dan permintaan pembelian. Perubahan ini mengatur sinkronisasi tanpa meminta persetujuan Google lagi.",

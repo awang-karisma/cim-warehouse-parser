@@ -59,6 +59,7 @@ import { Badge as UiBadge } from '~/components/ui/badge';
 import { TableSkeleton } from '~/components/TableSkeleton';
 import { AccurateSettings } from '~/components/AccurateSettings';
 import { SheetsConnectionSettings } from '~/components/SheetsConnectionSettings';
+import { SpreadsheetImporterSettings } from '~/components/SpreadsheetImporterSettings';
 import { BUILD_DATE_FORMAT, formatVersionLabel, parseBuildDate, shortCommit } from '~/lib/version';
 export const Settings: Component = () => {
   const { t, locale, setLocale, formatDate } = useI18n();
@@ -318,6 +319,7 @@ export const Settings: Component = () => {
       {/* 2-Column: Server Runtime + Sync Config */}
       <Show when={auth.can('system:read')}>
       <div class="grid gap-6 lg:grid-cols-2 items-stretch">
+		<Show when={auth.user() && auth.can('importer:read')}><SpreadsheetImporterSettings /></Show>
         {/* Server Runtime Info Card */}
         <Card class="flex flex-col justify-between">
           <div>

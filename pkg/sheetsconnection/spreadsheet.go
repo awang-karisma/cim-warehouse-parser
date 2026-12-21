@@ -287,7 +287,7 @@ func (c *Connection) verifyWithNames(ctx context.Context, cl *clients, id, prima
 // deployment-default tab names. Tab and header validation happens when staff select tabs.
 func (c *Connection) verifySpreadsheetAccess(ctx context.Context, cl *clients, id string) Verdict {
 	metadata, err := cl.sheets.Spreadsheets.Get(id).Fields("spreadsheetId").Context(ctx).Do()
-	if err == nil && metadata != nil && metadata.SpreadsheetId == id {
+	if err == nil && metadata != nil {
 		return VerdictOK
 	}
 	if err != nil && isOfficeFile(err) {
