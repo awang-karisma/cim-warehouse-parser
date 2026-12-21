@@ -1,3 +1,9 @@
+## [0.10.0-dev.4](https://github.com/awang-karisma/cim-warehouse-parser/compare/v0.10.0-dev.3...v0.10.0-dev.4) (2026-12-21)
+
+### Features
+
+* select Google Sheets tabs without reauth ([5fc8240](https://github.com/awang-karisma/cim-warehouse-parser/commit/5fc8240fbfe0796cb32cde5dd84114252e43c531))
+
 ## [0.10.0-dev.3](https://github.com/awang-karisma/cim-warehouse-parser/compare/v0.10.0-dev.2...v0.10.0-dev.3) (2026-12-17)
 
 ### Bug Fixes
