@@ -1,3 +1,10 @@
+## [0.10.0-dev.5](https://github.com/awang-karisma/cim-warehouse-parser/compare/v0.10.0-dev.4...v0.10.0-dev.5) (2026-12-21)
+
+### Features
+
+* add configurable spreadsheet importer ([77d434b](https://github.com/awang-karisma/cim-warehouse-parser/commit/77d434b1e727fa91e9f30afa386613fd6f1a9fef))
+* require database-backed spreadsheet setup ([41d7428](https://github.com/awang-karisma/cim-warehouse-parser/commit/41d7428fcb584f917581e4c17e7a497d232759ae))
+
 ## [0.10.0-dev.4](https://github.com/awang-karisma/cim-warehouse-parser/compare/v0.10.0-dev.3...v0.10.0-dev.4) (2026-12-21)
 
 ### Features
