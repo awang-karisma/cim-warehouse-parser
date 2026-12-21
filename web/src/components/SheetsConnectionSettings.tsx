@@ -1,7 +1,7 @@
 import { IconAlertTriangle, IconCircleCheck, IconExternalLink, IconLoader2 } from '@tabler/icons-solidjs';
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show, type Component } from 'solid-js';
 import {
-  checkSheetsSpreadsheet, completeSheetsConnection, disconnectSheetsConnection, getSheetsConnection, getSheetsPickerSession, saveSheetsSpreadsheet,
+  checkSheetsSpreadsheet, completeSheetsConnection, disconnectSheetsConnection, getSheetsConnection, getSheetsPickerSession, getSheetsTabs, saveSheetsSpreadsheet, saveSheetsTabs,
   startSheetsConnection, type SheetsAttempt, type SheetsConnectResult, type SpreadsheetVerdict, type SpreadsheetVerification,
 } from '~/api';
 import { useAuth } from '~/auth';
@@ -18,7 +18,7 @@ import { pickDriveFile } from '~/lib/googlePicker';
 import { createDebouncedSignal } from '~/utils/debounce';
 import { parseSpreadsheetRef, spreadsheetUrl } from '~/utils/spreadsheetRef';
 
-type Feedback = SheetsConnectResult | 'disconnected' | 'spreadsheet_saved' | 'popup_blocked';
+type Feedback = SheetsConnectResult | 'disconnected' | 'spreadsheet_saved' | 'tabs_saved' | 'popup_blocked';
 const CHECK_DELAY_MS = 700;
 // Attempts last 10 minutes on the server; refresh well before that so a click never waits on the network.
 const ATTEMPT_REFRESH_MS = 8 * 60 * 1000;
@@ -57,6 +57,22 @@ export const SheetsConnectionSettings: Component = () => {
   const savedId = () => status()?.spreadsheet_id ?? '';
   const connected = () => status()?.state === 'connected';
   const canTrigger = () => auth.can('sync:trigger');
+  const [tabs, { refetch: refetchTabs }] = createResource(() => connected() ? 'connected' : undefined, () => getSheetsTabs());
+  const [primarySheet, setPrimarySheet] = createSignal('');
+  const [purchaseOrderSheet, setPurchaseOrderSheet] = createSignal('');
+  const [tabsTouched, setTabsTouched] = createSignal(false);
+  const [tabsBusy, setTabsBusy] = createSignal(false);
+  const [tabsFailed, setTabsFailed] = createSignal(false);
+  const tabsChanged = () => {
+    const catalog = tabs();
+    return Boolean(catalog) && (primarySheet() !== catalog!.primary_sheet || purchaseOrderSheet() !== catalog!.purchase_order_sheet);
+  };
+  createEffect(on(() => tabs(), (catalog) => {
+    if (catalog && !tabsTouched()) {
+      setPrimarySheet(catalog.primary_sheet);
+      setPurchaseOrderSheet(catalog.purchase_order_sheet);
+    }
+  }));
   // Seed the field with the saved spreadsheet until the operator edits it.
   createEffect(() => { const id = savedId(); if (!touched()) flushInput(id); });
 
@@ -103,7 +119,7 @@ export const SheetsConnectionSettings: Component = () => {
       case 'sheet_unavailable': return t('settings.sheetsConnection.sheetUnavailable');
       case 'authorization_failed': return t('settings.sheetsConnection.authorizationFailed');
       case 'disconnected': return t('settings.sheetsConnection.disconnected');
-      case 'spreadsheet_saved': return t('settings.sheetsConnection.spreadsheet.saved');
+      case 'tabs_saved': return t('settings.sheetsConnection.tabs.saved');
       case 'excel_file': return t('settings.sheetsConnection.excel.connectFirst');
       case 'file_access_granted': return t('settings.sheetsConnection.excel.accessGranted');
       case 'file_access_denied': return t('settings.sheetsConnection.excel.accessDenied');
@@ -151,8 +167,9 @@ export const SheetsConnectionSettings: Component = () => {
       const { result } = await completeSheetsConnection({ state, code: outcome.code, spreadsheet, file_access: fileAccess || undefined });
       setFeedback(result);
       if (result === 'excel_file') setExcelPending(true);
-      if (result === 'connected' && spreadsheet) setTouched(false);
+      if (result === 'connected') { setTabsTouched(false); if (spreadsheet) setTouched(false); }
       await refetch();
+      await refetchTabs();
       if (result === 'file_access_granted') {
         setExcelPending(false);
         const id = parsedId();
@@ -187,6 +204,8 @@ export const SheetsConnectionSettings: Component = () => {
       const result = await saveSheetsSpreadsheet(id);
       if (result.result === 'ok') {
         await refetch();
+        await refetchTabs();
+        setTabsTouched(false);
         setTouched(false);
         flushInput(id);
         setFeedback('spreadsheet_saved');
@@ -196,6 +215,22 @@ export const SheetsConnectionSettings: Component = () => {
       }
     } catch { setFailed(true); }
     finally { setBusy(false); }
+  }
+
+  async function saveTabs() {
+    if (!connected() || !primarySheet() || !canTrigger() || busy() || tabsBusy()) return;
+    setTabsBusy(true); setBusy(true); setTabsFailed(false); setFeedback(undefined);
+    try {
+      const result = await saveSheetsTabs({ primary_sheet: primarySheet(), purchase_order_sheet: purchaseOrderSheet() });
+      if (result.result === 'ok') {
+        setTabsTouched(false);
+        await refetchTabs();
+        setFeedback('tabs_saved');
+      } else {
+        setTabsFailed(true);
+      }
+    } catch { setTabsFailed(true); }
+    finally { setTabsBusy(false); setBusy(false); }
   }
   function revert() {
     setTouched(false);
@@ -232,6 +267,45 @@ export const SheetsConnectionSettings: Component = () => {
         </Show>
       </Show>
     </div>
+  );
+
+  const SheetTabs: Component = () => (
+    <Show when={connected()}>
+      <div class="space-y-3 rounded-md border p-3" aria-live="polite">
+        <div>
+          <p class="text-sm font-semibold">{t('settings.sheetsConnection.tabs.title')}</p>
+          <p class="text-xs text-muted-foreground">{t('settings.sheetsConnection.tabs.help')}</p>
+        </div>
+        <Show when={!tabs.loading} fallback={<p class="flex items-center gap-1.5 text-sm text-muted-foreground"><IconLoader2 class="size-4 animate-spin" />{t('settings.sheetsConnection.tabs.checking')}</p>}>
+          <Show when={!tabs.error} fallback={<p class="flex flex-wrap items-center gap-2 text-sm text-destructive">{t('settings.sheetsConnection.tabs.loadFailed')} <Button size="sm" variant="outline" onClick={() => void refetchTabs()}>{t('settings.sheetsConnection.retry')}</Button></p>}>
+            <Show when={tabs()?.result === 'ok'} fallback={<p class="text-sm text-destructive">{verdictMessage(tabs()?.result ?? 'unavailable')}</p>}>
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="grid gap-1.5 text-xs font-semibold">
+                  <span>{t('settings.sheetsConnection.tabs.primaryLabel')}</span>
+                  <select class="h-9 w-full rounded-md border border-input bg-background px-2 text-sm font-normal" value={primarySheet()} disabled={tabsBusy() || busy()} onChange={(event) => { setTabsTouched(true); setPrimarySheet(event.currentTarget.value); }}>
+                    <option value="">{t('settings.sheetsConnection.tabs.choose')}</option>
+                    <For each={tabs()?.sheets ?? []}>{(sheet) => <option value={sheet}>{sheet}</option>}</For>
+                  </select>
+                </label>
+                <label class="grid gap-1.5 text-xs font-semibold">
+                  <span>{t('settings.sheetsConnection.tabs.purchaseOrderLabel')}</span>
+                  <select class="h-9 w-full rounded-md border border-input bg-background px-2 text-sm font-normal" value={purchaseOrderSheet()} disabled={tabsBusy() || busy()} onChange={(event) => { setTabsTouched(true); setPurchaseOrderSheet(event.currentTarget.value); }}>
+                    <option value="">{t('settings.sheetsConnection.tabs.none')}</option>
+                    <For each={tabs()?.sheets ?? []}>{(sheet) => <option value={sheet}>{sheet}</option>}</For>
+                  </select>
+                </label>
+              </div>
+              <p class="text-xs text-muted-foreground">{t('settings.sheetsConnection.tabs.noReauth')}</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <Button size="sm" disabled={!tabsChanged() || !primarySheet() || !canTrigger() || tabsBusy() || busy()} onClick={() => void saveTabs()}>{tabsBusy() ? <><IconLoader2 class="size-3.5 animate-spin" />{t('settings.sheetsConnection.pending')}</> : t('settings.sheetsConnection.tabs.save')}</Button>
+                <Show when={!canTrigger()}><span class="text-xs text-muted-foreground">{t('settings.sheetsConnection.triggerRequired')}</span></Show>
+              </div>
+              <Show when={tabsFailed()}><p role="alert" class="text-sm text-destructive">{t('settings.sheetsConnection.tabs.saveFailed')}</p></Show>
+            </Show>
+          </Show>
+        </Show>
+      </div>
+    </Show>
   );
 
   // The server has no OAuth client configured: say so, name what to set, and where sync reads from meanwhile.
@@ -304,6 +378,7 @@ export const SheetsConnectionSettings: Component = () => {
                 </Show>
                 <Show when={saveVerdict()}>{(v) => <p role="alert" class="text-sm text-destructive">{t('settings.sheetsConnection.spreadsheet.notSaved')} {verdictMessage(v())}</p>}</Show>
               </div>
+              <SheetTabs />
 
               <div class="flex flex-wrap gap-2">
                 <Button size="sm" variant={connected() ? 'outline' : 'default'} disabled={!canAuthorize() || invalidInput()} onClick={() => authorize(false)}>

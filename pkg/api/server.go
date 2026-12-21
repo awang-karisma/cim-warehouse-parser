@@ -158,6 +158,8 @@ func New(cfg Config) *Server {
 	s.registerRaw(http.MethodDelete, "/api/v1/sheets-connection", allOf(model.PermSheetsConnectionConfigure), s.handleSheetsDisconnect)
 	s.registerRaw(http.MethodPost, "/api/v1/sheets-connection/spreadsheet/check", allOf(model.PermSheetsConnectionConfigure), s.handleSheetsSpreadsheetCheck)
 	s.registerRaw(http.MethodPut, "/api/v1/sheets-connection/spreadsheet", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsSpreadsheetSave)
+	s.registerRaw(http.MethodGet, "/api/v1/sheets-connection/sheets", allOf(model.PermSheetsConnectionConfigure), s.handleSheetsTabs)
+	s.registerRaw(http.MethodPut, "/api/v1/sheets-connection/sheets", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsTabsSave)
 	s.registerRaw(http.MethodPost, "/api/v1/sheets-connection/picker-session", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsPickerSession)
 	s.registerRaw(http.MethodPost, "/api/v1/sheets-connection/complete", allOf(model.PermSheetsConnectionConfigure, model.PermSyncTrigger), s.handleSheetsComplete)
 	// Auth routes (raw Fiber routes)

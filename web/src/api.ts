@@ -281,6 +281,15 @@ export const checkSheetsSpreadsheet = (spreadsheet: string, signal?: AbortSignal
 export const saveSheetsSpreadsheet = (spreadsheet: string) => apiFetch<SpreadsheetVerification>('/api/v1/sheets-connection/spreadsheet', {
   method: 'PUT', headers: SHEETS_HEADERS, body: JSON.stringify({ spreadsheet }),
 });
+export type SheetsTabCatalog = {
+  spreadsheet_id: string; title?: string; sheets: string[]; primary_sheet: string; purchase_order_sheet: string; result: SpreadsheetVerdict;
+};
+/** Lists tabs in the saved spreadsheet without starting OAuth. */
+export const getSheetsTabs = () => apiFetch<SheetsTabCatalog>('/api/v1/sheets-connection/sheets');
+/** Verifies and saves tab names with the existing grant; it never opens consent. */
+export const saveSheetsTabs = (body: { primary_sheet: string; purchase_order_sheet: string }) => apiFetch<SheetsTabCatalog>('/api/v1/sheets-connection/sheets', {
+  method: 'PUT', headers: SHEETS_HEADERS, body: JSON.stringify(body),
+});
 export async function disconnectSheetsConnection(): Promise<void> {
   const session = apiSession.signal;
   await apiResponse('/api/v1/sheets-connection', { method: 'DELETE', headers: { 'X-Requested-With': 'XmlHttpRequest' } });

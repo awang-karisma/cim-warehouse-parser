@@ -15,10 +15,14 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/googleapi"
+	"google.golang.org/api/sheets/v4"
 )
 
 // ErrInvalidSpreadsheet reports input that is neither a spreadsheet ID nor a Google Sheets URL.
 var ErrInvalidSpreadsheet = errors.New("invalid spreadsheet URL or ID")
+
+// ErrInvalidSheetSelection reports a missing or invalid order tab selection.
+var ErrInvalidSheetSelection = errors.New("an order sheet tab must be selected")
 
 var spreadsheetIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{20,128}$`)
 
@@ -78,6 +82,45 @@ type Verification struct {
 	SpreadsheetID string  `json:"spreadsheet_id"`
 	Title         string  `json:"title,omitempty"`
 	Result        Verdict `json:"result"`
+}
+
+// SheetCatalog lists the tabs available in the selected spreadsheet and the tabs used by sync.
+type SheetCatalog struct {
+	SpreadsheetID      string   `json:"spreadsheet_id"`
+	Title              string   `json:"title,omitempty"`
+	Sheets             []string `json:"sheets"`
+	PrimarySheet       string   `json:"primary_sheet"`
+	PurchaseOrderSheet string   `json:"purchase_order_sheet"`
+	Result             Verdict  `json:"result"`
+}
+
+const (
+	primaryTabSetting       = "sheets_primary_tab"
+	purchaseOrderTabSetting = "sheets_purchase_order_tab"
+)
+
+func (c *Connection) sheetNamesFromSettings(settings map[string]string) (string, string) {
+	primary, po := c.sheetNames()
+	if value := strings.TrimSpace(settings[primaryTabSetting]); value != "" {
+		primary = value
+	}
+	if value := strings.TrimSpace(settings[purchaseOrderTabSetting]); value != "" {
+		po = value
+	}
+	return primary, po
+}
+
+func metadataCatalog(id string, metadata *sheets.Spreadsheet, primary, po string) SheetCatalog {
+	catalog := SheetCatalog{SpreadsheetID: id, PrimarySheet: primary, PurchaseOrderSheet: po, Result: VerdictOK}
+	if metadata.Properties != nil {
+		catalog.Title = metadata.Properties.Title
+	}
+	for _, tab := range metadata.Sheets {
+		if tab != nil && tab.Properties != nil && tab.Properties.Title != "" {
+			catalog.Sheets = append(catalog.Sheets, tab.Properties.Title)
+		}
+	}
+	return catalog
 }
 
 func (c *Connection) sheetNames() (string, string) {
@@ -156,7 +199,7 @@ func (c *Connection) downloadWorkbook(ctx context.Context, drv *drive.Service, i
 	return workbook, meta.Name, VerdictOK
 }
 
-func (c *Connection) verifyWorkbook(ctx context.Context, cl *clients, id string) Verification {
+func (c *Connection) verifyWorkbookWithNames(ctx context.Context, cl *clients, id, primary, po string) Verification {
 	v := Verification{SpreadsheetID: id}
 	if cl.drive == nil {
 		v.Result = VerdictExcelNeedsAccess
@@ -167,13 +210,12 @@ func (c *Connection) verifyWorkbook(ctx context.Context, cl *clients, id string)
 	if verdict != VerdictOK {
 		return v
 	}
-	primary, po := c.sheetNames()
-	if !workbook.HasSheet(primary) {
+	if primary == "" || !workbook.HasSheet(primary) {
 		v.Result = VerdictMissingTab
 		return v
 	}
 	for _, tab := range []string{primary, po} {
-		if (tab == primary || workbook.HasSheet(tab)) && !workbook.HasHeader(tab) {
+		if tab != "" && (tab == primary || workbook.HasSheet(tab)) && !workbook.HasHeader(tab) {
 			v.Result = VerdictEmptyHeader
 			return v
 		}
@@ -181,15 +223,13 @@ func (c *Connection) verifyWorkbook(ctx context.Context, cl *clients, id string)
 	return v
 }
 
-// verify checks that the configured tabs of spreadsheet id are readable and each has a header row.
-// Excel workbooks in Drive are checked through the Drive API when the grant allows it.
-func (c *Connection) verify(ctx context.Context, cl *clients, id string) Verification {
+func (c *Connection) verifyWithNames(ctx context.Context, cl *clients, id, primary, po string) Verification {
 	v := Verification{SpreadsheetID: id}
 	svc := cl.sheets
 	metadata, err := svc.Spreadsheets.Get(id).Fields("spreadsheetId,properties(title),sheets(properties(title))").Context(ctx).Do()
 	if err != nil {
 		if isOfficeFile(err) {
-			return c.verifyWorkbook(ctx, cl, id)
+			return c.verifyWorkbookWithNames(ctx, cl, id, primary, po)
 		}
 		v.Result = verdictFor(err)
 		return v
@@ -197,19 +237,18 @@ func (c *Connection) verify(ctx context.Context, cl *clients, id string) Verific
 	if metadata.Properties != nil {
 		v.Title = metadata.Properties.Title
 	}
-	primary, po := c.sheetNames()
 	found := map[string]bool{}
-	for _, s := range metadata.Sheets {
-		if s != nil && s.Properties != nil {
-			found[s.Properties.Title] = true
+	for _, tab := range metadata.Sheets {
+		if tab != nil && tab.Properties != nil {
+			found[tab.Properties.Title] = true
 		}
 	}
-	if !found[primary] {
+	if primary == "" || !found[primary] {
 		v.Result = VerdictMissingTab
 		return v
 	}
 	titles := []string{primary}
-	if po != primary && found[po] {
+	if po != "" && po != primary && found[po] {
 		titles = append(titles, po)
 	}
 	ranges := make([]string, 0, len(titles))
@@ -242,6 +281,12 @@ func (c *Connection) verify(ctx context.Context, cl *clients, id string) Verific
 	}
 	v.Result = VerdictOK
 	return v
+}
+
+// verify checks that the configured tabs of spreadsheet id are readable and each has a header row.
+func (c *Connection) verify(ctx context.Context, cl *clients, id string) Verification {
+	primary, po := c.sheetNames()
+	return c.verifyWithNames(ctx, cl, id, primary, po)
 }
 
 // DefaultSpreadsheetID is the deployment-configured spreadsheet.
@@ -313,6 +358,95 @@ type PickerSession struct {
 	DeveloperKey string    `json:"developer_key,omitempty"`
 }
 
+// AvailableSheets returns the tabs visible in the currently selected spreadsheet using the saved grant.
+// It never changes the selected spreadsheet or tab names.
+func (c *Connection) AvailableSheets(ctx context.Context) (SheetCatalog, error) {
+	settings, err := c.store.GetAppSettings(ctx, []string{spreadsheetKey, primaryTabSetting, purchaseOrderTabSetting})
+	if err != nil {
+		return SheetCatalog{}, err
+	}
+	id := c.effective(settings[spreadsheetKey])
+	primary, po := c.sheetNamesFromSettings(settings)
+	catalog := SheetCatalog{SpreadsheetID: id, PrimarySheet: primary, PurchaseOrderSheet: po, Sheets: []string{}, Result: VerdictOK}
+	cl, _, verdict, err := c.savedClients(ctx)
+	if err != nil {
+		return catalog, err
+	}
+	if verdict != "" {
+		catalog.Result = verdict
+		return catalog, nil
+	}
+	metadata, err := cl.sheets.Spreadsheets.Get(id).Fields("spreadsheetId,properties(title),sheets(properties(title))").Context(ctx).Do()
+	if err != nil {
+		if isOfficeFile(err) {
+			catalog.Result = VerdictUnsupportedFormat
+			return catalog, nil
+		}
+		catalog.Result = verdictFor(err)
+		return catalog, nil
+	}
+	catalog = metadataCatalog(id, metadata, primary, po)
+	return catalog, nil
+}
+
+// SetSheetNames verifies both selected tabs with the saved grant and saves them without OAuth.
+func (c *Connection) SetSheetNames(ctx context.Context, op Operator, primary, po string) (SheetCatalog, error) {
+	primary, po = strings.TrimSpace(primary), strings.TrimSpace(po)
+	if primary == "" {
+		return SheetCatalog{}, ErrInvalidSheetSelection
+	}
+	settings, err := c.store.GetAppSettings(ctx, []string{spreadsheetKey, primaryTabSetting, purchaseOrderTabSetting})
+	if err != nil {
+		return SheetCatalog{}, err
+	}
+	id := c.effective(settings[spreadsheetKey])
+	cl, raw, verdict, err := c.savedClients(ctx)
+	if err != nil {
+		return SheetCatalog{}, err
+	}
+	if verdict != "" {
+		return SheetCatalog{SpreadsheetID: id, PrimarySheet: primary, PurchaseOrderSheet: po, Result: verdict}, nil
+	}
+	v := c.verifyWithNames(ctx, cl, id, primary, po)
+	catalog, catalogErr := c.AvailableSheets(ctx)
+	if catalogErr != nil {
+		return SheetCatalog{}, catalogErr
+	}
+	if v.Result != VerdictOK {
+		catalog.Result = v.Result
+		return catalog, nil
+	}
+	if po != "" && po != primary {
+		found := false
+		for _, sheet := range catalog.Sheets {
+			if sheet == po {
+				found = true
+				break
+			}
+		}
+		if !found {
+			catalog.Result = VerdictMissingTab
+			return catalog, nil
+		}
+	}
+	err = c.store.EditSheetsOAuthRecords(ctx, op.Access, op.ExpiresAt, true, func(r storage.SheetsOAuthRecords) (storage.SheetsOAuthRecords, error) {
+		if r.Grant != raw || c.effective(r.Spreadsheet) != id {
+			return r, errGrantChanged
+		}
+		r.PrimaryTab, r.PurchaseOrderTab = primary, po
+		return r, nil
+	})
+	if errors.Is(err, errGrantChanged) {
+		catalog.Result = VerdictUnavailable
+		return catalog, nil
+	}
+	if err != nil {
+		return SheetCatalog{}, err
+	}
+	catalog.PrimarySheet, catalog.PurchaseOrderSheet, catalog.Result = primary, po, VerdictOK
+	return catalog, nil
+}
+
 // PickerSession issues a picker session from the saved grant. The caller must reauthorize the operator.
 func (c *Connection) PickerSession(ctx context.Context) (PickerSession, error) {
 	cl, _, verdict, err := c.savedClients(ctx)
@@ -375,6 +509,7 @@ func (c *Connection) SetSpreadsheet(ctx context.Context, op Operator, input stri
 			return r, errGrantChanged
 		}
 		r.Spreadsheet = c.stored(id)
+		r.PrimaryTab, r.PurchaseOrderTab = "", ""
 		return r, nil
 	})
 	if errors.Is(err, errGrantChanged) {

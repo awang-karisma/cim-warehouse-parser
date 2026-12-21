@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/awang-karisma/warehouse-parser/pkg/model"
@@ -88,7 +89,7 @@ func (c *Connection) grantClients(raw string) (*clients, error) {
 // together. A native Google Sheet is read through the Sheets API; an Excel workbook stored in Drive
 // is downloaded once and serves both the order and the purchase-order fetch.
 func (c *Connection) Fetcher(ctx context.Context) (worker.Fetcher, error) {
-	settings, err := c.store.GetAppSettings(ctx, []string{grantKey, spreadsheetKey})
+	settings, err := c.store.GetAppSettings(ctx, []string{grantKey, spreadsheetKey, primaryTabSetting, purchaseOrderTabSetting})
 	if err != nil {
 		return nil, errors.New("Google Sheets fetch failed")
 	}
@@ -104,6 +105,10 @@ func (c *Connection) Fetcher(ctx context.Context) (worker.Fetcher, error) {
 		return nil, errors.New("Google Sheets fetch failed")
 	}
 	id := c.effective(settings[spreadsheetKey])
+	primary, po := c.sheetNamesFromSettings(settings)
+	if strings.TrimSpace(primary) == "" {
+		return nil, errors.New("Google Sheets tab selection is incomplete; choose a tab in Settings")
+	}
 	if _, err = cl.sheets.Spreadsheets.Get(id).Fields("spreadsheetId").Context(ctx).Do(); err != nil {
 		if !isOfficeFile(err) {
 			return nil, safeFetchError(err)
@@ -114,7 +119,6 @@ func (c *Connection) Fetcher(ctx context.Context) (worker.Fetcher, error) {
 		workbook, _, verdict := c.downloadWorkbook(ctx, cl.drive, id)
 		switch verdict {
 		case VerdictOK:
-			primary, po := c.sheetNames()
 			return worker.NewWorkbookFetcher(workbook, primary, po), nil
 		case VerdictExcelNeedsPick:
 			return nil, errors.New("The Excel file is not shared with this app; select it again in Settings")
@@ -124,6 +128,5 @@ func (c *Connection) Fetcher(ctx context.Context) (worker.Fetcher, error) {
 			return nil, errors.New("Excel file download failed")
 		}
 	}
-	primary, po := c.sheetNames()
 	return &safeFetcher{fetcher: worker.NewSheetsFetcher(cl.sheets, id, primary).WithPOSheetName(po)}, nil
 }

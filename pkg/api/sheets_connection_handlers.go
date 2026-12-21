@@ -185,6 +185,67 @@ func (s *Server) handleSheetsSpreadsheetSave(c fiber.Ctx) error {
 	return c.JSON(v)
 }
 
+type sheetsTabsBody struct {
+	PrimarySheet       string `json:"primary_sheet"`
+	PurchaseOrderSheet string `json:"purchase_order_sheet"`
+}
+
+func decodeSheetsTabsBody(c fiber.Ctx) (sheetsTabsBody, error) {
+	var input sheetsTabsBody
+	body := bytes.TrimSpace(c.Body())
+	if len(body) == 0 || len(body) > 4096 {
+		return input, fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || decoder.More() {
+		return input, fiber.NewError(fiber.StatusBadRequest, "invalid request body")
+	}
+	return input, nil
+}
+
+// handleSheetsTabs lists the available tabs in the saved spreadsheet. Listing never reauthenticates.
+func (s *Server) handleSheetsTabs(c fiber.Ctx) error {
+	if s.sheetsConnection == nil {
+		return fiber.ErrNotFound
+	}
+	catalog, err := s.sheetsConnection.AvailableSheets(c.Context())
+	if err != nil {
+		return sheetsError(err)
+	}
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	return c.JSON(catalog)
+}
+
+// handleSheetsTabsSave verifies and saves tab names using the existing grant; OAuth is never invoked.
+func (s *Server) handleSheetsTabsSave(c fiber.Ctx) error {
+	if s.sheetsConnection == nil {
+		return fiber.ErrNotFound
+	}
+	if s.worker == nil {
+		return sheetsError(nil)
+	}
+	if !sheetsSameOrigin(c) {
+		return fiber.ErrForbidden
+	}
+	input, err := decodeSheetsTabsBody(c)
+	if err != nil {
+		return err
+	}
+	catalog, err := s.sheetsConnection.SetSheetNames(c.Context(), sheetsOperator(c), input.PrimarySheet, input.PurchaseOrderSheet)
+	if errors.Is(err, sheetsconnection.ErrInvalidSheetSelection) {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	if err != nil {
+		return sheetsError(err)
+	}
+	if catalog.Result == sheetsconnection.VerdictOK {
+		s.worker.RequestImmediateSync()
+	}
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	return c.JSON(catalog)
+}
+
 // handleSheetsStart prepares a one-use popup consent bound to the session.
 func (s *Server) handleSheetsStart(c fiber.Ctx) error {
 	if s.sheetsConnection == nil {

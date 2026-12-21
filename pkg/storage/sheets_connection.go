@@ -12,10 +12,14 @@ import (
 const sheetsOAuthGrantKey = "sheets_oauth_grant"
 const sheetsOAuthAttemptKey = "sheets_oauth_attempt"
 const sheetsSpreadsheetKey = "sheets_spreadsheet_id"
+const sheetsPrimaryTabKey = "sheets_primary_tab"
+const sheetsPurchaseOrderTabKey = "sheets_purchase_order_tab"
 
 // SheetsOAuthRecords holds the shared Sheets connection settings. Spreadsheet
 // is the operator-selected spreadsheet ID; empty means the deployment default.
-type SheetsOAuthRecords struct{ Grant, Attempt, Spreadsheet string }
+type SheetsOAuthRecords struct {
+	Grant, Attempt, Spreadsheet, PrimaryTab, PurchaseOrderTab string
+}
 
 func (s *Storage) ReadSheetsOAuthGrant(ctx context.Context) (string, error) {
 	return s.GetAppSetting(ctx, sheetsOAuthGrantKey)
@@ -49,7 +53,13 @@ func (s *Storage) EditSheetsOAuthRecords(ctx context.Context, access AccessConte
 	for _, item := range []struct {
 		key    string
 		target *string
-	}{{sheetsOAuthGrantKey, &current.Grant}, {sheetsOAuthAttemptKey, &current.Attempt}, {sheetsSpreadsheetKey, &current.Spreadsheet}} {
+	}{
+		{sheetsOAuthGrantKey, &current.Grant},
+		{sheetsOAuthAttemptKey, &current.Attempt},
+		{sheetsSpreadsheetKey, &current.Spreadsheet},
+		{sheetsPrimaryTabKey, &current.PrimaryTab},
+		{sheetsPurchaseOrderTabKey, &current.PurchaseOrderTab},
+	} {
 		err = tx.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, item.key).Scan(item.target)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -59,7 +69,13 @@ func (s *Storage) EditSheetsOAuthRecords(ctx context.Context, access AccessConte
 	if err != nil {
 		return err
 	}
-	for _, item := range []struct{ key, old, value string }{{sheetsOAuthGrantKey, current.Grant, next.Grant}, {sheetsOAuthAttemptKey, current.Attempt, next.Attempt}, {sheetsSpreadsheetKey, current.Spreadsheet, next.Spreadsheet}} {
+	for _, item := range []struct{ key, old, value string }{
+		{sheetsOAuthGrantKey, current.Grant, next.Grant},
+		{sheetsOAuthAttemptKey, current.Attempt, next.Attempt},
+		{sheetsSpreadsheetKey, current.Spreadsheet, next.Spreadsheet},
+		{sheetsPrimaryTabKey, current.PrimaryTab, next.PrimaryTab},
+		{sheetsPurchaseOrderTabKey, current.PurchaseOrderTab, next.PurchaseOrderTab},
+	} {
 		if item.old == item.value {
 			continue
 		}
